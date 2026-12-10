@@ -17,6 +17,9 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
 * **Two-File SOPS Split:**
   * `automation/ansible/group_vars/all/secrets.sops.yaml` stores human-managed operator secrets (passwords, external API keys, static credentials).
   * `automation/ansible/group_vars/all/generated.sops.yaml` stores machine-minted credentials written automatically by Ansible (such as Proxmox API tokens) so automated runs never reformat or overwrite operator comments in `secrets.sops.yaml`.
+* **How Key Selection Works (Encryption vs. Decryption):**
+  * **Decryption (`~/.config/sops/age/keys.txt`):** SOPS and the OpenTofu `age` key provider try every `AGE-SECRET-KEY-1...` entry present in `keys.txt` until one matches the recipient metadata embedded in the encrypted file. Keys in `keys.txt` do not need "old" or "new" labels.
+  * **Encryption (`.sops.yaml`):** SOPS and `scripts/tofu-age-key-provider.py` encrypt exclusively to the `age1...` public recipient(s) configured in `.sops.yaml` at the repository root—never to unlisted keys in `keys.txt`.
 * **Encrypted Keys Only:** SOPS encrypts secret values while leaving YAML structure and metadata readable for clean `git diff` reviews and automated CI ciphertext verification (`scripts/check_sops_ciphertext.py`).
 * **Sanitized Templates:** Public `.example` templates (such as `terraform.tfvars.example` and `.env.example`) document required variable names without real values.
 
@@ -32,7 +35,8 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
 
 ### OpenTofu (`automation/terraform/`)
 * Sensitive provider credentials are read at runtime via the `carlpett/sops` provider from the encrypted SOPS files in `automation/ansible/group_vars/all/`.
-* OpenTofu state (`terraform.tfstate` and backups) uses native client-side state encryption (`encryption {}` block in `providers.tf`) so encrypted state can be safely committed to Git without leaking sensitive resource attributes in plaintext.
+* OpenTofu state (`terraform.tfstate`) uses native client-side state encryption (`encryption {}` block in `providers.tf`) wired to `scripts/tofu-age-key-provider.py`, which wraps and unwraps OpenTofu's 32-byte data encryption key (DEK) using the `.sops.yaml` public recipient and `~/.config/sops/age/keys.txt`.
+* Encrypted `terraform.tfstate` files are tracked in Git so state syncs across workstations (`defiant` and `HAL-2025`), while `*.tfstate.*` backup files remain ignored via `.gitignore`.
 
 ### Kubernetes & Argo CD (Planned)
 * During cluster bootstrap, the `age` private key will be injected once into the `argocd` namespace as a Kubernetes `Secret` (`helm-secrets-age-key`) so `argocd-repo-server` can decrypt SOPS-encrypted manifests in memory during reconciliation.
@@ -44,9 +48,19 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
 * **Primary Backup:** Stored in a dedicated **1Password** vault entry (`Homelab SOPS age Master Key`) containing both the `AGE-SECRET-KEY-1...` private key and the `age1...` public recipient.
 * **Offline Recovery Copy:** Backed up to offline encrypted removable media stored separately from the primary workstation so encrypted secrets remain recoverable if both the workstation and Kubernetes cluster fail simultaneously.
 
-### Key Rotation Procedure
-1. Generate a new `age` keypair (`age-keygen -o ~/.config/sops/age/keys-new.txt`) and record the new `age1...` public key.
-2. Update `.sops.yaml` with the new public recipient (or temporarily include both old and new recipients during transition).
-3. Re-encrypt every `*.sops.yaml` file in the repository using `sops updatekeys <file>`.
-4. Verify decryption (`sops -d <file> > /dev/null`) and CI ciphertext checks (`python3 scripts/check_sops_ciphertext.py`).
-5. Back up the new private key to 1Password and offline media, update the in-cluster Argo CD secret (once deployed), and retire the old key.
+### Key Rotation Procedure (SOPS Files + OpenTofu State)
+1. **Generate the new keypair without overwriting `keys.txt` yet:**
+   ```bash
+   age-keygen -o ~/.config/sops/age/keys-new.txt
+   ```
+   Record the new `age1...` public key printed to stdout.
+2. **Stage both private keys locally:** Append the new `AGE-SECRET-KEY-1...` line from `keys-new.txt` into `~/.config/sops/age/keys.txt` (`chmod 600 ~/.config/sops/age/keys.txt`) so SOPS and OpenTofu can decrypt with the old private key during transition.
+3. **Update `.sops.yaml` to the new public recipient:** Replace the old `age1...` public key in `.sops.yaml` with the new `age1...` public key on a feature branch (`chore/rotate-age-key`).
+4. **Re-encrypt all SOPS files:** Run `sops updatekeys <file>` on every `*.sops.yaml` file in the repository (`secrets.sops.yaml`, `generated.sops.yaml`). SOPS decrypts using the old private key in `keys.txt` and re-encrypts exclusively for the new recipient in `.sops.yaml`.
+5. **Re-encrypt OpenTofu state:** Run `tofu refresh` (or `tofu apply`) inside `automation/terraform/proxmox/`. `scripts/tofu-age-key-provider.py` unwraps the existing DEK using the old private key in `keys.txt` and re-wraps it for the new recipient in `.sops.yaml`.
+6. **Verify and merge:** Confirm `sops -d <file> > /dev/null`, `python3 scripts/check_sops_ciphertext.py`, and `tofu plan` all succeed, then commit and merge the PR to `main`.
+7. **Distribute & retire the old key:**
+   * Save the new private key in 1Password and offline encrypted media.
+   * Update `~/.config/sops/age/keys.txt` on secondary workstations (`HAL-2025`), pull `main`, and verify decryption.
+   * Update the in-cluster `helm-secrets-age-key` Secret in Argo CD (once deployed).
+   * Remove the retired `AGE-SECRET-KEY-1...` line from `keys.txt` on all workstations and delete `keys-new.txt`.
