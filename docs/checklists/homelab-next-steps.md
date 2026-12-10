@@ -1,0 +1,25 @@
+# Homelab Engineering & Infrastructure Roadmap Checklist
+
+*Last updated: 2026-12-09*
+
+## 1. Ansible Role Refactor & Least-Privilege Proxmox Access
+- [ ] Design and implement the `TerraformProvisioner` least-privilege Proxmox role (`--privsep 1`) in `automation/ansible/`.
+- [ ] Add `rotate_tofu_token=true` opt-in token minting writing Proxmox API credentials to `automation/ansible/group_vars/all/generated.sops.yaml`.
+- [ ] Update `automation/terraform/proxmox/providers.tf` to read the rotated Proxmox token from `generated.sops.yaml` and run `tofu plan` to verify.
+- [ ] Refactor flat playbooks into modular Ansible roles (`proxmox_harden`, `lxc_bootstrap`, `technitium_dns`, `dns_records`) with handlers and `lxc_hosts` inventory grouping.
+
+## 2. Hypervisor Hardware Bring-Up (`pve-acer` & `pve-dell02`)
+- [ ] **pve-acer (`192.168.1.41`):** Obtain replacement `NEMA 5-15P to IEC 60320 C5` power cord, back up any remaining streaming assets, install Proxmox VE 8.x (`ext4`), and run `proxmox_harden`.
+- [ ] **pve-dell02 (`192.168.1.42`):** Locate power adapter, remove external removable battery pack, set BIOS AC Recovery to `Power On`, install Proxmox VE 8.x (`ext4`), and run `proxmox_harden`.
+- [ ] **Stored Linux Mini-PC:** Triage and back up local data before repurposing.
+
+## 3. VM Templates, Kubernetes (`kubeadm`) & Workloads
+- [ ] Build standardized **Rocky Linux 9** cloud-init template (`ADR 0011`) across Proxmox nodes (SELinux enforcing, `firewalld`, QEMU guest agent).
+- [ ] Provision `k8s-cp01` (`192.168.1.50` on `pve-dell01`), `k8s-node01` (`192.168.1.51` on `pve-acer`), `k8s-node02` (`192.168.1.52` on `pve-dell02`), and `docker-01` (`192.168.1.54` on `pve-acer`) via OpenTofu (`ADR 0012`).
+- [ ] Bootstrap 3-node `kubeadm` cluster (keeping `k8s-cp01` tainted) and install Cilium CNI + Argo CD.
+- [ ] Inject `helm-secrets-age-key` into `argocd` namespace so Argo CD can decrypt `*.sops.yaml` manifests during GitOps reconciliation.
+
+## 4. Networking, Ingress & Core Services
+- [ ] Provision `pangolin-client` LXC (`192.168.1.46` on `pve-acer`) for outbound WireGuard tunnel to GCP Pangolin (`ADR 0013`).
+- [ ] Populate `inside.madasi.com` DNS records in Technitium (`192.168.1.53`) via Ansible `dns_records` role and cut over AT&T BGW620-700 DHCP clients to Technitium.
+- [ ] Deploy Authentik SSO, Outline wiki, and Uptime Kuma monitoring.
