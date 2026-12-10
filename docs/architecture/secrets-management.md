@@ -9,13 +9,15 @@ All sensitive configuration values (Proxmox API tokens, Technitium service crede
                         ┌───────────────────────┴───────────────────────┐
                         ▼                                               ▼
       [ Ansible vars_plugin (Auto-Decrypt) ]          [ Argo CD Repo Server (Planned) ]
-        └─ Loads group_vars/all/secrets.sops.yaml       └─ Decrypts via mounted age Secret
+        └─ Loads *.sops.yaml in group_vars/all/         └─ Decrypts via mounted age Secret
 ```
 
 ## Encryption Scope & `.sops.yaml` Policy
 Encryption rules are enforced by `.sops.yaml` at the repository root:
-* **Targeted Files:** Encrypted files follow the `*.sops.yaml` / `*.sops.yml` naming convention (e.g., `automation/ansible/group_vars/all/secrets.sops.yaml`).
-* **Encrypted Keys Only:** SOPS encrypts values matching `^(data|stringData)$` (or configured secret keys) while leaving YAML structure and metadata readable for clean `git diff` reviews and automated CI ciphertext verification (`scripts/check_sops_ciphertext.py`).
+* **Two-File SOPS Split:**
+  * `automation/ansible/group_vars/all/secrets.sops.yaml` stores human-managed operator secrets (passwords, external API keys, static credentials).
+  * `automation/ansible/group_vars/all/generated.sops.yaml` stores machine-minted credentials written automatically by Ansible (such as Proxmox API tokens) so automated runs never reformat or overwrite operator comments in `secrets.sops.yaml`.
+* **Encrypted Keys Only:** SOPS encrypts secret values while leaving YAML structure and metadata readable for clean `git diff` reviews and automated CI ciphertext verification (`scripts/check_sops_ciphertext.py`).
 * **Sanitized Templates:** Public `.example` templates (such as `terraform.tfvars.example` and `.env.example`) document required variable names without real values.
 
 ## Tooling Integration
@@ -25,12 +27,12 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
   ```ini
   vars_plugins_enabled = host_group_vars,community.sops.sops
   ```
-* Encrypted variables in `automation/ansible/group_vars/all/secrets.sops.yaml` are decrypted transparently in memory during playbook runs using the operator's local `age` private key (`~/.config/sops/age/keys.txt`).
+* All `*.sops.yaml` files inside `automation/ansible/group_vars/all/` (`secrets.sops.yaml` and `generated.sops.yaml`) are decrypted transparently in memory during playbook runs using the operator's local `age` private key (`~/.config/sops/age/keys.txt`).
 * All tasks handling secrets or API tokens enforce `no_log: true` and never output secret values via `debug`.
 
 ### OpenTofu (`automation/terraform/`)
-* Sensitive provider credentials are supplied at runtime via `sops exec-env` or encrypted variable files rather than committed `.tfvars`.
-* State files (`*.tfstate*`) are excluded from Git via `.gitignore`.
+* Sensitive provider credentials are read at runtime via the `carlpett/sops` provider from the encrypted SOPS files in `automation/ansible/group_vars/all/`.
+* OpenTofu state (`terraform.tfstate` and backups) uses native client-side state encryption (`encryption {}` block in `providers.tf`) so encrypted state can be safely committed to Git without leaking sensitive resource attributes in plaintext.
 
 ### Kubernetes & Argo CD (Planned)
 * During cluster bootstrap, the `age` private key will be injected once into the `argocd` namespace as a Kubernetes `Secret` (`helm-secrets-age-key`) so `argocd-repo-server` can decrypt SOPS-encrypted manifests in memory during reconciliation.
