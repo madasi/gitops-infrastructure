@@ -1,7 +1,7 @@
 # ADR 0001: Network Topology, Ingress, and External Exposure
 
 **Date:** 2026-11-07
-**Status:** Accepted
+**Status:** Accepted (Local DNS & split-horizon section superseded by [ADR 0013](0013-internal-dns-namespace-and-ip-allocation.md))
 
 ## Context
 The homelab requires both internal resolution for administrative tools and secure public exposure for specific family services (Outline, Authentik). The physical network sits behind an AT&T residential gateway that prevents custom DNS injection. Furthermore, opening inbound firewall ports (80/443) on the residential IP exposes the network to direct internet scanning and potential ISP restrictions.
