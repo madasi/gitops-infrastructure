@@ -3,7 +3,6 @@
 *.pem
 *.vault
 .env
-*.tfstate
 *.tfstate.*
 secrets/
 .venv-ci/

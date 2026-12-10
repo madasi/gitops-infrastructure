@@ -9,6 +9,21 @@ terraform {
       version = "~> 1.4.1"
     }
   }
+
+  encryption {
+    key_provider "external" "age" {
+      command = ["python3", "../../../scripts/tofu-age-key-provider.py"]
+    }
+
+    method "aes_gcm" "default" {
+      keys = key_provider.external.age
+    }
+
+    state {
+      method   = method.aes_gcm.default
+      enforced = true
+    }
+  }
 }
 
 # Initialize the SOPS provider
