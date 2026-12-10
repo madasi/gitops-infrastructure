@@ -1,7 +1,7 @@
 # ADR 0005: Out-of-Band (OOB) Management and Administrative Mesh
 
 **Date:** 2026-11-08
-**Status:** Accepted
+**Status:** Accepted (Technitium IP & `*.lab.internal` zone superseded by [ADR 0013](0013-internal-dns-namespace-and-ip-allocation.md))
 
 ## Context
 The primary ingress path for public services relies on a GCP-hosted Pangolin reverse tunnel routed into the Kubernetes `ingress-nginx` controller. If the Kubernetes cluster fails, the tunnel drops, or the ingress controller crashes, administrative access to the underlying hypervisors is lost from outside the physical local area network. We also need a mechanism to route mobile device traffic through the homelab's ad-blocking DNS without exposing ports.

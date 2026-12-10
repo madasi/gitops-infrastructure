@@ -2,37 +2,43 @@
 
 [![Infrastructure Validation](https://github.com/madasi/gitops-infrastructure/actions/workflows/ansible-validation.yml/badge.svg?branch=main)](https://github.com/madasi/gitops-infrastructure/actions/workflows/ansible-validation.yml?query=branch%3Amain)
 
-This repository contains the declarative Infrastructure as Code (IaC), GitOps manifests, and automation runbooks for a bare-metal homelab environment. It serves as a testing ground for cloud-native architectures, Kubernetes administration (CKA alignment), and observability.
+Declarative Infrastructure as Code (IaC), configuration management, and GitOps documentation for a bare-metal homelab environment aligned with Certified Kubernetes Administrator (CKA) objectives and enterprise DevOps practices.
 
 ## Architecture Overview
 
-The environment is built on repurposed hardware running independent, unclustered Proxmox VE hosts to maximize resource allocation and prevent Corosync quorum locks during maintenance.
+Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 8.x hypervisors to avoid Corosync quorum locks during maintenance ([ADR 0010](docs/adr/0010-proxmox-standalone-nodes.md)), hosting dedicated Rocky Linux 9 virtual machines ([ADR 0011](docs/adr/0011-guest-vm-os-standardization-rocky-linux-9.md)) and lightweight infrastructure LXCs.
 
-* **Hypervisor:** Proxmox VE 8.x (Standalone Hosts)
-* **Infrastructure Provisioning:** OpenTofu (VMs & LXC Containers)
-* **Configuration Management:** Ansible (OS Hardening, Containerd, Kubeadm Bootstrap)
-* **Kubernetes:** v1.31 (kubeadm, Flannel CNI, Local Path Provisioning)
-* **GitOps Engine:** ArgoCD
-* **Secret Management:** Mozilla SOPS with `age` encryption
-* **Ingress & Networking:** ingress-nginx, cert-manager (Let's Encrypt DNS-01), Technitium DNS, and Pangolin (Reverse Tunnel)
+| Layer | Technology | Current Status |
+| :--- | :--- | :--- |
+| **Hypervisor** | Proxmox VE 8.x (Standalone Hosts, Debian Bookworm) | **Active** (`pve-dell01`; `pve-acer` & `pve-dell02` queued) |
+| **Guest VMs** | Rocky Linux 9 (SELinux enforcing, `firewalld`, cloud-init) | **Planned** (OpenTofu templates) |
+| **Provisioning (IaC)** | OpenTofu (`bpg/proxmox` provider) | **Active** (`dns-primary` LXC provisioned) |
+| **Configuration Management** | Ansible (Roles, SOPS auto-decryption) | **Active** (SSH hardening, Tailscale routing, Technitium DNS) |
+| **DNS & DHCP** | Technitium DNS/DHCP (`inside.madasi.com`, `192.168.1.53`) | **Active** |
+| **Out-of-Band Mesh** | Tailscale (`pve-dell01` subnet router for `192.168.1.0/24`) | **Active** |
+| **Container Workloads** | 3-Node `kubeadm` Cluster (`k8s-cp01` + 2 workers) & Isolated Docker VM (`docker-01`) | **Planned** ([ADR 0012](docs/adr/0012-workload-separation-dedicated-docker-vm.md)) |
+| **GitOps & Secrets** | Argo CD + Mozilla SOPS with `age` encryption | **Active** (SOPS/age in Ansible & Tofu); **Planned** (In-cluster Argo CD) |
+| **External Ingress & TLS** | GCP `e2-micro` Pangolin Tunnel, `cert-manager` (Gandi DNS-01), Gateway API / Ingress | **Planned** |
 
 ## Repository Structure
 
-* `/docs/adr/` - Architecture Decision Records (ADRs) explaining technical trade-offs.
-* `/automation/ansible/` - Playbooks for host preparation and Kubernetes cluster assembly.
-* `/automation/terraform/` - Terraform/OpenTofu HCL definitions for virtual machines and LXC nodes.
-* `/kubernetes/base/` - Raw application manifests.
-* `/kubernetes/overlays/` - Kustomize patches for specific deployments (Authentik, Outline, Prom-Stack).
-* `/scripts/` - Utility scripts for maintenance and etcd backups.
+* `automation/terraform/` — OpenTofu HCL definitions for Proxmox LXC containers and Rocky Linux 9 VMs.
+* `automation/ansible/` — Playbooks, roles, and SOPS-integrated `group_vars` for host hardening, networking, and cluster bootstrap.
+* `docs/adr/` — Architecture Decision Records (`0000`–`0013`) documenting architectural choices, trade-offs, and superseding updates.
+* `docs/architecture/` — Hardware inventory, IPAM/network topology, secrets management, and disaster recovery runbooks.
+* `docs/checklists/` & `docs/journal/` — Operational checklists and chronological engineering notes.
+* `.github/workflows/` — Read-only CI validation pipelines.
 
 ## Continuous Integration
 
-GitHub Actions runs read-only validation on pull requests and pushes to `main`. Checks cover secret scanning, YAML lint, Ansible syntax and strict lint, SOPS ciphertext metadata, and OpenTofu formatting and configuration validation. CI does not deploy infrastructure or decrypt SOPS secrets.
+GitHub Actions validates every pull request and push to `main` using read-only checks (CI never deploys infrastructure or decrypts SOPS secrets):
+* Secret scanning (Gitleaks) and SOPS ciphertext metadata verification
+* YAML linting (`yamllint`), Ansible syntax checks, and strict `ansible-lint`
+* OpenTofu formatting (`tofu fmt -check`) and configuration validation (`tofu validate`)
 
-## Deployment Pipeline
+## Deployment & Evolution Pipeline
 
-1. Physical hosts are provisioned with Proxmox VE 8.x and Debian 12 cloud-init templates.
-2. OpenTofu (`/automation/terraform`) stamps out the control plane and worker VMs.
-3. Ansible (`/automation/ansible`) configures the OS and initializes the Kubernetes cluster via `kubeadm`.
-4. ArgoCD is deployed to the cluster and pointed at this repository.
-5. All subsequent application deployments (Authentik, Home Assistant, Observability) are managed entirely via declarative Git commits. Secrets are encrypted in-repo using SOPS and decrypted in-memory by ArgoCD.
+1. **Hypervisor Baseline (Active):** Proxmox VE 8.x installed on standalone nodes with lid-close suspend disabled, Tailscale OOB mesh configured, and least-privilege OpenTofu API credentials provisioned.
+2. **Core Network Services (Active):** OpenTofu and Ansible deploy `dns-primary` (`192.168.1.53`) running Technitium DNS/DHCP for `inside.madasi.com`.
+3. **Compute & Container Platforms (Next):** OpenTofu provisions Rocky Linux 9 VMs for the dedicated `kubeadm` control plane (`k8s-cp01`), two worker nodes (`k8s-node01`, `k8s-node02`), and an isolated standalone Docker Compose host (`docker-01`).
+4. **GitOps Continuous Delivery (Planned):** Argo CD bootstraps onto the `kubeadm` cluster with SOPS/`age` decryption to reconcile platform operators, observability (`kube-prometheus-stack`), and family services (Authentik, Outline).
