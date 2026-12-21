@@ -11,8 +11,8 @@
 
 ## Documentation & Architecture
 - [x] **Document IPAM:** Create `docs/architecture/network.md` and document Technitium/AT&T DHCP scopes and static infrastructure IP reservations.
-- [ ] **Define VZDump Retention Policy:** Document daily/weekly VM backup retention counts per node to prevent local disk exhaustion.
-- [ ] **Map Cross-Node Backup Targets:** Explicitly document which Proxmox host backs up to which local path.
+- [x] **Define VZDump Retention Policy:** Documented daily/weekly VM backup retention counts per node in `docs/architecture/backups-and-dr.md`.
+- [x] **Map Cross-Node Backup Targets:** Documented cross-node Proxmox backup targets in `docs/architecture/backups-and-dr.md`.
 - [ ] **Establish Restore Testing Cadence:** Add a recurring task for dry-run worker VM restores from VZDump archives.
 
 ## Core Services Deployment
@@ -21,4 +21,4 @@
 - [ ] **Wire Prometheus to Status Page:** Configure Alertmanager webhooks to update Uptime Kuma automatically.
 
 ## Automation & CI/CD
-- [ ] **GitHub Actions Mirroring:** Research and implement a workflow to automatically mirror the GitHub repository state to GitLab and the internal Forgejo instance.
+- [ ] **GitHub Actions Mirroring:** GitLab mirror workflow is active (`.github/workflows/mirror-gitlab.yml`); internal Forgejo mirror remains planned once Forgejo is deployed.
