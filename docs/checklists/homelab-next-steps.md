@@ -6,6 +6,7 @@
 - [ ] Design and implement the `TerraformProvisioner` least-privilege Proxmox role (`--privsep 1`) in `automation/ansible/`.
 - [ ] Add `rotate_tofu_token=true` opt-in token minting writing Proxmox API credentials to `automation/ansible/group_vars/all/generated.sops.yaml`.
 - [ ] Update `automation/terraform/proxmox/providers.tf` to read the rotated Proxmox token from `generated.sops.yaml` and run `tofu plan` to verify.
+- [ ] Update `automation/ansible/install-tailscale.yaml` before bringing more nodes online: add `--ssh` to `tailscale up` (and an idempotent `tailscale set --ssh` task for already-authenticated nodes), add `no_log: true` for `tailscale_authkey`, and verify matching `ssh` ACL rules for `tag:server` in the tailnet policy.
 - [ ] Refactor flat playbooks into modular Ansible roles (`proxmox_harden`, `lxc_bootstrap`, `technitium_dns`, `dns_records`) with handlers and `lxc_hosts` inventory grouping.
 
 ## 2. Hypervisor Hardware Bring-Up (`pve-acer` & `pve-dell02`)
