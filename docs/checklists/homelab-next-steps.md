@@ -1,22 +1,22 @@
 # Homelab Engineering & Infrastructure Roadmap Checklist
 
-*Last updated: 2026-12-09*
+*Last updated: 2026-12-21*
 
 ## 1. Ansible Role Refactor & Least-Privilege Proxmox Access
 - [ ] Design and implement the `TerraformProvisioner` least-privilege Proxmox role (`--privsep 1`) in `automation/ansible/`.
 - [ ] Add `rotate_tofu_token=true` opt-in token minting writing Proxmox API credentials to `automation/ansible/group_vars/all/generated.sops.yaml`.
 - [ ] Update `automation/terraform/proxmox/providers.tf` to read the rotated Proxmox token from `generated.sops.yaml` and run `tofu plan` to verify.
+- [ ] Update `automation/ansible/install-tailscale.yaml` before bringing more nodes online: add `--ssh` to `tailscale up` (and an idempotent `tailscale set --ssh` task for already-authenticated nodes), add `no_log: true` for `tailscale_authkey`, and verify matching `ssh` ACL rules for `tag:server` in the tailnet policy.
 - [ ] Refactor flat playbooks into modular Ansible roles (`proxmox_harden`, `lxc_bootstrap`, `technitium_dns`, `dns_records`) with handlers and `lxc_hosts` inventory grouping.
 
 ## 2. Hypervisor Hardware Bring-Up (`pve-acer` & `pve-dell02`)
-- [ ] **pve-acer (`192.168.1.41`):** Obtain replacement `NEMA 5-15P to IEC 60320 C5` power cord, back up any remaining streaming assets, install Proxmox VE 8.x (`ext4`), and run `proxmox_harden`.
-- [ ] **pve-dell02 (`192.168.1.42`):** Locate power adapter, remove external removable battery pack, set BIOS AC Recovery to `Power On`, install Proxmox VE 8.x (`ext4`), and run `proxmox_harden`.
-- [ ] **Stored Linux Mini-PC:** Triage and back up local data before repurposing.
+- [ ] **pve-acer (`192.168.1.41`):** Complete BIOS hardening (enable VT-x/VT-d, AC Recovery to `Power On`, disable discrete GPU), install Proxmox VE 8.x (`ext4`), configure Tailscale OOB, and run `proxmox_harden`.
+- [ ] **pve-dell02 (`192.168.1.42`):** Remove external removable battery pack, set BIOS AC Recovery to `Power On`, install Proxmox VE 8.x (`ext4`), configure Tailscale OOB, and run `proxmox_harden`.
 
 ## 3. VM Templates, Kubernetes (`kubeadm`) & Workloads
 - [ ] Build standardized **Rocky Linux 9** cloud-init template (`ADR 0011`) across Proxmox nodes (SELinux enforcing, `firewalld`, QEMU guest agent).
 - [ ] Provision `k8s-cp01` (`192.168.1.50` on `pve-dell01`), `k8s-node01` (`192.168.1.51` on `pve-acer`), `k8s-node02` (`192.168.1.52` on `pve-dell02`), and `docker-01` (`192.168.1.54` on `pve-acer`) via OpenTofu (`ADR 0012`).
-- [ ] Bootstrap 3-node `kubeadm` cluster (keeping `k8s-cp01` tainted) and install Cilium CNI + Argo CD.
+- [ ] Bootstrap 3-node `kubeadm` cluster (keeping `k8s-cp01` tainted), select CNI via ADR (Calico vs. Cilium, NetworkPolicy-capable), install CNI, and bootstrap Argo CD (`ADR 0014`).
 - [ ] Inject `helm-secrets-age-key` into `argocd` namespace so Argo CD can decrypt `*.sops.yaml` manifests during GitOps reconciliation.
 
 ## 4. Networking, Ingress & Core Services
