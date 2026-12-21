@@ -1,7 +1,7 @@
 # ADR 0010: Proxmox Standalone Nodes vs. Clustering
 
 **Date:** 2026-11-08
-**Status:** Accepted
+**Status:** Accepted (Kubernetes distribution references to K3s superseded by [ADR 0014](0014-kubernetes-distribution-kubeadm-and-ingress-evaluation.md))
 
 ## Context
 The homelab infrastructure is being built on a foundation of recycled consumer laptop hardware (Dell Inspiron, Acer, etc.). The target state is a three-node hypervisor pool hosting a highly available Kubernetes (K3s) cluster. We must decide whether to link these underlying hypervisors using Proxmox VE's native clustering engine.
