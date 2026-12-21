@@ -12,7 +12,7 @@ The homelab uses a split-pool DHCP configuration to prevent IP conflicts while p
 *Note: Technitium serves the internal `inside.madasi.com` zone and upstream ad-blocking blocklists; `madasi.com` remains external-only (see [ADR 0013](../adr/0013-internal-dns-namespace-and-ip-allocation.md)).*
 
 ## Static Infrastructure Reservations
-Core infrastructure nodes are assigned static IP addresses in `192.168.1.1/26` (`.1`–`.63`) outside the dynamic DHCP pools:
+Core infrastructure nodes are assigned static IP addresses in `192.168.1.0/26` (`.1`–`.63`) outside the dynamic DHCP pools:
 
 | Hostname | Role | Host / Guest Type | IP Address | Status |
 | :--- | :--- | :--- | :--- | :--- |

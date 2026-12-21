@@ -17,7 +17,7 @@ Consumer laptops repurposed as independent, standalone Proxmox VE 8.x hypervisor
 
 ## Management Workstations
 
-| Hostname | Role | Make / Model | OS | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `defiant` | Primary Linux Workstation | ASUS ROG Strix `G713PI` | CachyOS (KDE Plasma 6.8, Fish shell) | Runs OpenTofu, Ansible, `kubectl`, `sops`/`age` CLI tooling; kept outside cluster automation. |
-| `HAL-2025` | Secondary Management Laptop | Acer Aspire 14 AI (`N24Q14`) | Windows 11 Pro + WSL2 | Portable management workstation. |
+| Role | Environment | Notes |
+| :--- | :--- | :--- |
+| Primary Operator Workstation | Linux desktop workstation | Runs OpenTofu, Ansible, `kubectl`, and `sops`/`age` CLI tooling; kept outside cluster automation. |
+| Secondary Operator Workstation | Portable laptop (Linux / WSL2) | Secondary workstation for remote management and repository sync. |

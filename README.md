@@ -18,13 +18,13 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 | **Out-of-Band Mesh** | Tailscale (`pve-dell01` subnet router for `192.168.1.0/24`) | **Active** |
 | **Container Workloads** | 3-Node `kubeadm` Cluster (`k8s-cp01` + 2 workers) & Isolated Docker VM (`docker-01`) | **Planned** ([ADR 0012](docs/adr/0012-workload-separation-dedicated-docker-vm.md)) |
 | **GitOps & Secrets** | Argo CD + Mozilla SOPS with `age` encryption | **Active** (SOPS/age in Ansible & Tofu); **Planned** (In-cluster Argo CD) |
-| **External Ingress & TLS** | GCP `e2-micro` Pangolin Tunnel, `cert-manager` (Gandi DNS-01), Gateway API / Ingress | **Planned** |
+| **External Ingress & TLS** | GCP `e2-micro` Pangolin Tunnel, `cert-manager` (Gandi DNS-01), Gateway API / Ingress | **Planned** ([ADR 0014](docs/adr/0014-kubernetes-distribution-kubeadm-and-ingress-evaluation.md)) |
 
 ## Repository Structure
 
 * `automation/terraform/` — OpenTofu HCL definitions for Proxmox LXC containers and Rocky Linux 9 VMs.
 * `automation/ansible/` — Playbooks, roles, and SOPS-integrated `group_vars` for host hardening, networking, and cluster bootstrap.
-* `docs/adr/` — Architecture Decision Records (`0000`–`0013`) documenting architectural choices, trade-offs, and superseding updates.
+* `docs/adr/` — Architecture Decision Records (`0000`–`0014`) documenting architectural choices, trade-offs, and superseding updates.
 * `docs/architecture/` — Hardware inventory, IPAM/network topology, secrets management, and disaster recovery runbooks.
 * `docs/checklists/` & `docs/journal/` — Operational checklists and chronological engineering notes.
 * `.github/workflows/` — Read-only CI validation pipelines.

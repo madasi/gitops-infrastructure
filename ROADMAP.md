@@ -5,13 +5,14 @@ This document outlines the strategic phases of the homelab infrastructure. The g
 ## Phase 1: Foundation and GitOps Bootstrap (Current)
 Establish the core virtualization platform, secure the network perimeter, and implement declarative continuous delivery.
 
-- [x] High-Availability Git routing and repository scaffolding.
-- [x] Architectural documentation (ADRs 0001 through 0009).
-- [x] Bare-metal Proxmox hypervisor provisioning.
-- [x] Out-of-band management mesh via Tailscale.
-- [ ] Split-horizon DNS and DHCP fail-safes (Technitium/AT&T IP Passthrough).
-- [ ] OpenTofu VM orchestration and Ansible cluster bootstrap (`kubeadm`).
-- [ ] ArgoCD GitOps pipeline with SOPS in-repo secret encryption.
+- [x] High-Availability Git routing and repository scaffolding (GitHub primary + GitLab mirror active; Forgejo planned).
+- [x] Architectural documentation (ADRs 0000 through 0014).
+- [x] Initial bare-metal Proxmox hypervisor provisioning and Tailscale OOB mesh on `pve-dell01`.
+- [x] SOPS + `age` secret encryption for Ansible and encrypted OpenTofu state.
+- [ ] Provision remaining Proxmox hypervisors (`pve-acer`, `pve-dell02`) and enroll in Tailscale OOB mesh.
+- [ ] Dedicated internal DNS (`inside.madasi.com`) automation and Technitium / AT&T BGW620 fallback DHCP cutover (ADR 0013).
+- [ ] Standardized Rocky Linux 9 cloud-init templates (ADR 0011), dedicated `docker-01` VM (ADR 0012), OpenTofu VM orchestration, and `kubeadm` cluster bootstrap (ADR 0014).
+- [ ] Argo CD GitOps pipeline with in-cluster SOPS/`age` decryption and ingress/Gateway API implementation (ADR 0014).
 
 ## Phase 2: Observability and Incident Communication
 Implement comprehensive telemetry, alerting, and out-of-band user communication.
