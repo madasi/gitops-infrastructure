@@ -248,7 +248,8 @@
             if os.path.isfile("/etc/sysctl.conf") and os.path.realpath("/etc/sysctl.conf") not in seen_real:
                 ordered_files.append("/etc/sysctl.conf")
 
-            effective = {k: {"value": None, "source": None} for k in TARGETS}
+            explicit = {k: None for k in TARGETS}
+            globbed = {k: None for k in TARGETS}
             for path in ordered_files:
                 try:
                     with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -261,12 +262,25 @@
                                 continue
                             key_pattern = m.group(1).replace("/", ".")
                             val = re.split(r"\s+[#;]", m.group(2), maxsplit=1)[0].strip()
-                            for target in TARGETS:
-                                if fnmatch.fnmatchcase(target, key_pattern):
-                                    effective[target] = {"value": val, "source": path}
+                            is_glob = any(ch in key_pattern for ch in "*?[")
+                            if not is_glob:
+                                if key_pattern in TARGETS:
+                                    explicit[key_pattern] = {"value": val, "source": path}
+                            else:
+                                for target in TARGETS:
+                                    if fnmatch.fnmatchcase(target, key_pattern):
+                                        globbed[target] = {"value": val, "source": path}
                 except OSError:
                     continue
 
+            effective = {
+                k: (
+                    explicit[k]
+                    if explicit[k] is not None
+                    else (globbed[k] if globbed[k] is not None else {"value": None, "source": None})
+                )
+                for k in TARGETS
+            }
             print(json.dumps(effective))
       register: tailscale_effective_sysctl_cmd
       changed_when: false
