@@ -14,6 +14,15 @@
       - (admin_access_ssh_public_key | trim | length) > 0
     fail_msg: "admin_access_ssh_public_key must be non-empty before configuring SSH access."
 
+- name: Assert password is provided when password-based sudo is configured
+  ansible.builtin.assert:
+    that:
+      - (admin_access_sudo_passwordless | bool) or ((admin_access_password | length) > 0)
+    fail_msg: >-
+      admin_access_password must be non-empty when admin_access_sudo_passwordless is false,
+      otherwise disabling root login could leave the administrative user unable to run sudo.
+  no_log: true
+
 - name: Install sudo and openssh-server on Debian family
   ansible.builtin.apt:
     name: "{{ admin_access_packages }}"
@@ -74,6 +83,25 @@
     ansible_become: false
   when: admin_access_verify_ssh_connection | bool
 
+- name: Verify sudo privilege escalation as administrative user before hardening sshd
+  ansible.builtin.command: id -u
+  register: admin_access_sudo_verify
+  changed_when: false
+  become: true
+  vars:
+    ansible_user: "{{ admin_access_user }}"
+    ansible_become_method: sudo
+    ansible_become_password: "{{ admin_access_password }}"
+  no_log: true
+  when: admin_access_verify_ssh_connection | bool
+
+- name: Assert administrative user can escalate to root via sudo
+  ansible.builtin.assert:
+    that:
+      - (admin_access_sudo_verify.stdout | trim) == '0'
+    fail_msg: "Failed to verify root privilege escalation via sudo for {{ admin_access_user }}."
+  when: admin_access_verify_ssh_connection | bool
+
 - name: Ensure sshd_config.d drop-in directory exists
   ansible.builtin.file:
     path: /etc/ssh/sshd_config.d
@@ -93,3 +121,20 @@
   notify:
     - Validate full sshd configuration
     - Restart SSH service
+
+- name: Inspect effective sshd runtime policy before restarting SSH
+  ansible.builtin.command: /usr/sbin/sshd -T
+  register: admin_access_sshd_effective
+  changed_when: false
+
+- name: Assert requested OpenSSH hardening directives are effective
+  ansible.builtin.assert:
+    that:
+      - "('permitrootlogin ' ~ (admin_access_permit_root_login | lower)) in admin_access_sshd_effective.stdout_lines"
+      - "('passwordauthentication ' ~ (admin_access_password_authentication | lower)) in admin_access_sshd_effective.stdout_lines"
+      - "('kbdinteractiveauthentication ' ~ (admin_access_kbd_interactive_authentication | lower)) in admin_access_sshd_effective.stdout_lines"
+      - "('pubkeyauthentication ' ~ (admin_access_pubkey_authentication | lower)) in admin_access_sshd_effective.stdout_lines"
+    fail_msg: >-
+      Effective sshd -T output does not match the requested admin_access hardening policy.
+      Check /etc/ssh/sshd_config for a missing 'Include /etc/ssh/sshd_config.d/*.conf'
+      directive or an earlier conflicting drop-in file.

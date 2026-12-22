@@ -23,7 +23,7 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 ## Repository Structure
 
 * `automation/terraform/` — OpenTofu HCL definitions for Proxmox LXC containers and Rocky Linux 9 VMs.
-* `automation/ansible/` — Playbooks, roles, and SOPS-integrated `group_vars` for host hardening, networking, and cluster bootstrap.
+* `automation/ansible/` — Playbooks, roles, and SOPS-integrated `inventory/group_vars` for host hardening, networking, and cluster bootstrap (see [automation/ansible/README.md](automation/ansible/README.md) for invocation and Molecule testing).
 * `docs/adr/` — Architecture Decision Records (`0000`–`0014`) documenting architectural choices, trade-offs, and superseding updates.
 * `docs/architecture/` — Hardware inventory, IPAM/network topology, secrets management, and disaster recovery runbooks.
 * `docs/checklists/` & `docs/journal/` — Operational checklists and chronological engineering notes.
