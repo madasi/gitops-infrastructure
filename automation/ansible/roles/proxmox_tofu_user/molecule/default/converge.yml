@@ -1,0 +1,11 @@
+---
+- name: Converge proxmox_tofu_user role
+  hosts: proxmox_hosts
+  become: true
+  vars:
+    proxmox_tofu_user_pveum_binary: /usr/local/bin/mock-pveum
+    proxmox_tofu_user_sops_file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+    proxmox_tofu_user_sops_config_path: /tmp/molecule-proxmox-tofu-sops/.sops.yaml
+    proxmox_tofu_user_sops_age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+  roles:
+    - role: proxmox_tofu_user

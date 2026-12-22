@@ -1,0 +1,425 @@
+---
+- name: Assert target OS family is Debian for Proxmox VE hosts
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+    fail_msg: >-
+      proxmox_tofu_user only supports Debian-based Proxmox hosts; got {{ ansible_facts['os_family'] }}.
+
+- name: Assert privilege list is non-empty and valid
+  ansible.builtin.assert:
+    that:
+      - (proxmox_tofu_user_role_privileges | length) > 0
+      - "'Permissions.Modify' not in proxmox_tofu_user_role_privileges"
+      - "'Sys.PowerMgmt' not in proxmox_tofu_user_role_privileges"
+    fail_msg: >-
+      proxmox_tofu_user_role_privileges must be non-empty and must not include
+      explicitly denied host-control privileges (Permissions.Modify, Sys.PowerMgmt).
+
+- name: Verify pveum CLI is available on target host
+  ansible.builtin.command:
+    argv:
+      - which
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+  changed_when: false
+
+- name: Set derived full Proxmox API token identifier
+  ansible.builtin.set_fact:
+    proxmox_tofu_user_token_full_id: "{{ proxmox_tofu_user_id }}!{{ proxmox_tofu_user_token_name }}"
+    proxmox_tofu_user_desired_privs: "{{ proxmox_tofu_user_role_privileges | map('trim') | unique | sort }}"
+    proxmox_tofu_user_minted_token: {}
+
+- name: Query existing Proxmox roles
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - role
+      - list
+      - --output-format
+      - json
+  register: proxmox_tofu_user_roles_cmd
+  changed_when: false
+
+- name: Evaluate existing TerraformProvisioner role state
+  ansible.builtin.set_fact:
+    proxmox_tofu_user_existing_role: >-
+      {{
+        (proxmox_tofu_user_roles_cmd.stdout | from_json)
+        | selectattr('roleid', 'equalto', proxmox_tofu_user_role_name)
+        | list
+        | first
+        | default({})
+      }}
+
+- name: Compute current privilege list for TerraformProvisioner role
+  ansible.builtin.set_fact:
+    proxmox_tofu_user_current_privs: >-
+      {{
+        (proxmox_tofu_user_existing_role.privs | default('', true)).split(',')
+        | map('trim')
+        | reject('equalto', '')
+        | unique
+        | sort
+      }}
+
+- name: Create least-privilege Proxmox role when missing
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - role
+      - add
+      - "{{ proxmox_tofu_user_role_name }}"
+      - -privs
+      - "{{ proxmox_tofu_user_desired_privs | join(',') }}"
+  changed_when: true
+  when: (proxmox_tofu_user_existing_role | length) == 0
+
+- name: Converge least-privilege Proxmox role privileges when drifted
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - role
+      - modify
+      - "{{ proxmox_tofu_user_role_name }}"
+      - -privs
+      - "{{ proxmox_tofu_user_desired_privs | join(',') }}"
+  changed_when: true
+  when:
+    - (proxmox_tofu_user_existing_role | length) > 0
+    - proxmox_tofu_user_current_privs != proxmox_tofu_user_desired_privs
+
+- name: Query existing Proxmox users
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - user
+      - list
+      - --output-format
+      - json
+  register: proxmox_tofu_user_users_cmd
+  changed_when: false
+
+- name: Create OpenTofu Proxmox user when missing
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - user
+      - add
+      - "{{ proxmox_tofu_user_id }}"
+      - --comment
+      - "{{ proxmox_tofu_user_comment }}"
+  changed_when: true
+  when: >-
+    (
+      (proxmox_tofu_user_users_cmd.stdout | from_json)
+      | selectattr('userid', 'equalto', proxmox_tofu_user_id)
+      | list
+      | length
+    ) == 0
+
+- name: Query existing API tokens for OpenTofu Proxmox user
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - user
+      - token
+      - list
+      - "{{ proxmox_tofu_user_id }}"
+      - --output-format
+      - json
+  register: proxmox_tofu_user_tokens_cmd
+  changed_when: false
+
+- name: Evaluate existing API token state
+  ansible.builtin.set_fact:
+    proxmox_tofu_user_existing_token: >-
+      {{
+        (proxmox_tofu_user_tokens_cmd.stdout | from_json)
+        | selectattr('tokenid', 'equalto', proxmox_tofu_user_token_name)
+        | list
+        | first
+        | default({})
+      }}
+
+- name: Determine whether a new API token must be minted or rotated
+  ansible.builtin.set_fact:
+    proxmox_tofu_user_will_mint_token: >-
+      {{
+        ((proxmox_tofu_user_existing_token | length) == 0)
+        or (proxmox_tofu_user_rotate_token | bool)
+      }}
+
+- name: Preflight controller SOPS binary before minting or rotating any token
+  ansible.builtin.command:
+    argv:
+      - which
+      - "{{ proxmox_tofu_user_sops_binary }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  when:
+    - proxmox_tofu_user_persist_to_sops | bool
+    - proxmox_tofu_user_will_mint_token | bool
+
+- name: Check whether existing generated SOPS file exists before minting or rotating
+  ansible.builtin.stat:
+    path: "{{ proxmox_tofu_user_sops_file }}"
+  register: proxmox_tofu_user_preflight_sops_stat
+  delegate_to: localhost
+  become: false
+  when:
+    - proxmox_tofu_user_persist_to_sops | bool
+    - proxmox_tofu_user_will_mint_token | bool
+
+- name: Verify controller can decrypt existing generated SOPS file before rotating live tokens
+  community.sops.load_vars:
+    file: "{{ proxmox_tofu_user_sops_file }}"
+    name: proxmox_tofu_user_preflight_sops_check
+    register_values_as_secrets: true
+    sops_binary: "{{ proxmox_tofu_user_sops_binary }}"
+    config_path: "{{ proxmox_tofu_user_sops_config_path if (proxmox_tofu_user_sops_config_path | length > 0) else omit }}"
+    age_keyfile: "{{ proxmox_tofu_user_sops_age_keyfile if (proxmox_tofu_user_sops_age_keyfile | length > 0) else omit }}"
+  delegate_to: localhost
+  become: false
+  no_log: true
+  when:
+    - proxmox_tofu_user_persist_to_sops | bool
+    - proxmox_tofu_user_will_mint_token | bool
+    - proxmox_tofu_user_preflight_sops_stat.stat.exists
+
+- name: Remove existing API token before explicit rotation
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - user
+      - token
+      - remove
+      - "{{ proxmox_tofu_user_id }}"
+      - "{{ proxmox_tofu_user_token_name }}"
+  changed_when: true
+  when:
+    - (proxmox_tofu_user_existing_token | length) > 0
+    - proxmox_tofu_user_rotate_token | bool
+
+- name: Enforce privilege separation (privsep=1) in place on existing token
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - user
+      - token
+      - modify
+      - "{{ proxmox_tofu_user_id }}"
+      - "{{ proxmox_tofu_user_token_name }}"
+      - --privsep
+      - "1"
+  changed_when: true
+  when:
+    - (proxmox_tofu_user_existing_token | length) > 0
+    - not (proxmox_tofu_user_rotate_token | bool)
+    - (proxmox_tofu_user_existing_token.privsep | default(1) | int) != 1
+
+- name: Mint privilege-separated Proxmox API token (privsep=1)
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - user
+      - token
+      - add
+      - "{{ proxmox_tofu_user_id }}"
+      - "{{ proxmox_tofu_user_token_name }}"
+      - --privsep
+      - "1"
+      - --output-format
+      - json
+  register: proxmox_tofu_user_token_add_cmd
+  no_log: true
+  changed_when: true
+  when: proxmox_tofu_user_will_mint_token | bool
+
+- name: Capture newly minted token metadata in memory (never logged)
+  ansible.builtin.set_fact:
+    proxmox_tofu_user_minted_token:
+      key_prefix: "{{ proxmox_tofu_user_sops_key_prefix }}"
+      token_id: "{{ (proxmox_tofu_user_token_add_cmd.stdout | from_json)['full-tokenid'] | default(proxmox_tofu_user_token_full_id) }}"
+      token_secret: "{{ (proxmox_tofu_user_token_add_cmd.stdout | from_json).value }}"
+  no_log: true
+  when: proxmox_tofu_user_will_mint_token | bool
+
+- name: Query existing Proxmox ACLs
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - acl
+      - list
+      - --output-format
+      - json
+  register: proxmox_tofu_user_acls_cmd
+  changed_when: false
+
+- name: Parse Proxmox ACL list
+  ansible.builtin.set_fact:
+    proxmox_tofu_user_acls: "{{ proxmox_tofu_user_acls_cmd.stdout | from_json }}"
+
+- name: Grant scoped TerraformProvisioner ACL to Proxmox user
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - acl
+      - modify
+      - "{{ proxmox_tofu_user_acl_path }}"
+      - -user
+      - "{{ proxmox_tofu_user_id }}"
+      - -role
+      - "{{ proxmox_tofu_user_role_name }}"
+  changed_when: true
+  when: >-
+    (
+      proxmox_tofu_user_acls
+      | selectattr('path', 'equalto', proxmox_tofu_user_acl_path)
+      | selectattr('type', 'equalto', 'user')
+      | selectattr('ugid', 'equalto', proxmox_tofu_user_id)
+      | selectattr('roleid', 'equalto', proxmox_tofu_user_role_name)
+      | list
+      | length
+    ) == 0
+
+- name: Grant scoped TerraformProvisioner ACL to privsep API token
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - acl
+      - modify
+      - "{{ proxmox_tofu_user_acl_path }}"
+      - -token
+      - "{{ proxmox_tofu_user_token_full_id }}"
+      - -role
+      - "{{ proxmox_tofu_user_role_name }}"
+  changed_when: true
+  when: >-
+    (
+      proxmox_tofu_user_acls
+      | selectattr('path', 'equalto', proxmox_tofu_user_acl_path)
+      | selectattr('type', 'equalto', 'token')
+      | selectattr('ugid', 'equalto', proxmox_tofu_user_token_full_id)
+      | selectattr('roleid', 'equalto', proxmox_tofu_user_role_name)
+      | list
+      | length
+    ) == 0
+
+- name: Revoke legacy broad ACL roles from Proxmox user
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - acl
+      - delete
+      - "{{ proxmox_tofu_user_acl_path }}"
+      - -user
+      - "{{ proxmox_tofu_user_id }}"
+      - -role
+      - "{{ item }}"
+  loop: "{{ proxmox_tofu_user_revoked_roles }}"
+  changed_when: true
+  when: >-
+    (
+      proxmox_tofu_user_acls
+      | selectattr('path', 'equalto', proxmox_tofu_user_acl_path)
+      | selectattr('type', 'equalto', 'user')
+      | selectattr('ugid', 'equalto', proxmox_tofu_user_id)
+      | selectattr('roleid', 'equalto', item)
+      | list
+      | length
+    ) > 0
+
+- name: Revoke legacy broad ACL roles from Proxmox API token
+  ansible.builtin.command:
+    argv:
+      - "{{ proxmox_tofu_user_pveum_binary }}"
+      - acl
+      - delete
+      - "{{ proxmox_tofu_user_acl_path }}"
+      - -token
+      - "{{ proxmox_tofu_user_token_full_id }}"
+      - -role
+      - "{{ item }}"
+  loop: "{{ proxmox_tofu_user_revoked_roles }}"
+  changed_when: true
+  when: >-
+    (
+      proxmox_tofu_user_acls
+      | selectattr('path', 'equalto', proxmox_tofu_user_acl_path)
+      | selectattr('type', 'equalto', 'token')
+      | selectattr('ugid', 'equalto', proxmox_tofu_user_token_full_id)
+      | selectattr('roleid', 'equalto', item)
+      | list
+      | length
+    ) > 0
+
+- name: Persist newly minted Proxmox API tokens directly into SOPS ciphertext on controller
+  when: proxmox_tofu_user_persist_to_sops | bool
+  run_once: true
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Reset minted token update map before aggregation
+      ansible.builtin.set_fact:
+        proxmox_tofu_user_minted_updates: {}
+      no_log: true
+
+    - name: Aggregate newly minted Proxmox API tokens across play hosts
+      ansible.builtin.set_fact:
+        proxmox_tofu_user_minted_updates: >-
+          {{
+            proxmox_tofu_user_minted_updates
+            | combine({
+                (hostvars[item].proxmox_tofu_user_minted_token.key_prefix ~ '_api_token_id'): hostvars[item].proxmox_tofu_user_minted_token.token_id,
+                (hostvars[item].proxmox_tofu_user_minted_token.key_prefix ~ '_api_token_secret'): hostvars[item].proxmox_tofu_user_minted_token.token_secret,
+              })
+          }}
+      loop: "{{ ansible_play_hosts }}"
+      when: (hostvars[item].proxmox_tofu_user_minted_token | default({}) | length) > 0
+      no_log: true
+
+    - name: Check whether generated SOPS file already exists on controller
+      ansible.builtin.stat:
+        path: "{{ proxmox_tofu_user_sops_file }}"
+      register: proxmox_tofu_user_sops_stat
+      when: (proxmox_tofu_user_minted_updates | length) > 0
+
+    - name: Load existing generated SOPS entries to preserve other hosts
+      community.sops.load_vars:
+        file: "{{ proxmox_tofu_user_sops_file }}"
+        name: proxmox_tofu_user_existing_sops
+        register_values_as_secrets: true
+        sops_binary: "{{ proxmox_tofu_user_sops_binary }}"
+        config_path: "{{ proxmox_tofu_user_sops_config_path if (proxmox_tofu_user_sops_config_path | length > 0) else omit }}"
+        age_keyfile: "{{ proxmox_tofu_user_sops_age_keyfile if (proxmox_tofu_user_sops_age_keyfile | length > 0) else omit }}"
+      no_log: true
+      when:
+        - (proxmox_tofu_user_minted_updates | length) > 0
+        - proxmox_tofu_user_sops_stat.stat.exists
+
+    - name: Ensure parent directory for generated SOPS file exists
+      ansible.builtin.file:
+        path: "{{ proxmox_tofu_user_sops_file | dirname }}"
+        state: directory
+        mode: '0755'
+      when: (proxmox_tofu_user_minted_updates | length) > 0
+
+    - name: Encrypt merged Proxmox API tokens directly into generated SOPS file
+      community.sops.sops_encrypt:
+        path: "{{ proxmox_tofu_user_sops_file }}"
+        content_yaml: >-
+          {{
+            (
+              proxmox_tofu_user_existing_sops
+              if proxmox_tofu_user_sops_stat.stat.exists
+              else {}
+            )
+            | combine(proxmox_tofu_user_minted_updates)
+          }}
+        mode: '0644'
+        sops_binary: "{{ proxmox_tofu_user_sops_binary }}"
+        config_path: "{{ proxmox_tofu_user_sops_config_path if (proxmox_tofu_user_sops_config_path | length > 0) else omit }}"
+        age_keyfile: "{{ proxmox_tofu_user_sops_age_keyfile if (proxmox_tofu_user_sops_age_keyfile | length > 0) else omit }}"
+      no_log: true
+      when: (proxmox_tofu_user_minted_updates | length) > 0

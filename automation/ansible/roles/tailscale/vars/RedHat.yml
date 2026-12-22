@@ -1,0 +1,5 @@
+---
+tailscale_prereq_packages:
+  - ca-certificates
+tailscale_dnf_repo_baseurl: "https://pkgs.tailscale.com/stable/rhel/{{ ansible_facts['distribution_major_version'] }}/$basearch"
+tailscale_dnf_repo_gpgkey: "https://pkgs.tailscale.com/stable/rhel/{{ ansible_facts['distribution_major_version'] }}/repo.gpg"

@@ -1,0 +1,55 @@
+---
+# Proxmox least-privilege OpenTofu provisioning identity
+proxmox_tofu_user_pveum_binary: pveum
+proxmox_tofu_user_id: opentofu@pve
+proxmox_tofu_user_comment: "OpenTofu least-privilege infrastructure provisioner"
+proxmox_tofu_user_token_name: provisioner
+proxmox_tofu_user_role_name: TerraformProvisioner
+proxmox_tofu_user_acl_path: /
+
+# Actively strip legacy broad roles (such as Administrator) from this user and token
+proxmox_tofu_user_revoked_roles:
+  - Administrator
+
+# Explicit opt-in token rotation (false keeps steady-state runs idempotent with changed=0).
+# Pass -e proxmox_tofu_user_rotate_token=true to delete and re-mint the privsep=1 token
+# and automatically update generated.sops.yaml on the Ansible controller.
+proxmox_tofu_user_rotate_token: false
+
+# Machine-managed SOPS output file (written on controller via community.sops.sops_encrypt,
+# zero plaintext written to disk, zero debug output).
+proxmox_tofu_user_persist_to_sops: true
+proxmox_tofu_user_sops_file: "{{ inventory_dir }}/group_vars/all/generated.sops.yaml"
+proxmox_tofu_user_sops_key_prefix: "{{ inventory_hostname | lower | regex_replace('[^a-z0-9]+', '_') }}"
+proxmox_tofu_user_sops_config_path: ""
+proxmox_tofu_user_sops_age_keyfile: ""
+proxmox_tofu_user_sops_binary: sops
+
+# Scoped privileges for TerraformProvisioner.
+# GOVERNANCE RULE: Do not add a privilege here without adding its consumer justification
+# and removal condition to docs/architecture/access-and-privilege-matrix.md in the same PR.
+proxmox_tofu_user_role_privileges:
+  - Datastore.Allocate          # Why: Create/remove VM disks, LXC rootfs, and cloud-init volumes
+  - Datastore.AllocateSpace     # Why: Allocate storage space for VMs and LXC containers
+  - Datastore.AllocateTemplate  # Why: Download and manage pinned LXC templates and cloud images
+  - Datastore.Audit             # Why: Read storage pools, free capacity, and template listings
+  - Pool.Allocate               # Why: Assign/remove OpenTofu-managed guests in resource pools
+  - Pool.Audit                  # Why: Read resource pool membership during plan/refresh
+  - SDN.Use                     # Why: Attach guest NICs to vmbr0 and future SDN bridges/zones
+  - Sys.Audit                   # Why: Inspect Proxmox node status and version metadata
+  - Sys.Console                 # Why: Required by bpg/proxmox for VM serial/console configuration
+  - Sys.Modify                  # Why: Required by bpg/proxmox for LXC features (e.g. nesting) and guest host options
+  - VM.Allocate                 # Why: Create and destroy VMs and LXC containers
+  - VM.Audit                    # Why: Read VM and LXC config/state during plan and refresh
+  - VM.Clone                    # Why: Clone Rocky Linux 9 cloud-init templates into guest VMs
+  - VM.Config.CDROM             # Why: Attach/detach cloud-init and ISO media on VMs
+  - VM.Config.CPU               # Why: Configure vCPU cores, sockets, and CPU type
+  - VM.Config.Cloudinit         # Why: Configure cloud-init user, SSH keys, IP, and DNS on VMs
+  - VM.Config.Disk              # Why: Add, resize, and manage VM disks and LXC rootfs
+  - VM.Config.HWType            # Why: Configure machine type, QEMU agent, VGA/serial, and SCSI controller
+  - VM.Config.Memory            # Why: Configure guest memory allocation
+  - VM.Config.Network           # Why: Configure guest network interfaces, bridges, and VLAN tags
+  - VM.Config.Options           # Why: Configure boot order, start_on_boot, descriptions, and tags
+  - VM.Migrate                  # Why: Support moving guest definitions across storage/template flows
+  - VM.Monitor                  # Why: Query QEMU guest agent / monitor state for guest IP discovery
+  - VM.PowerMgmt                # Why: Start, stop, shutdown, and reboot managed VMs and LXCs

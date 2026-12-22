@@ -1,0 +1,192 @@
+---
+- name: Verify tailscale role installation, sysctl forwarding, convergence, and safety guards
+  hosts: all
+  become: true
+  tasks:
+    - name: Check that official tailscale package binary is installed
+      ansible.builtin.stat:
+        path: /usr/bin/tailscale
+      register: tailscale_verify_bin
+
+    - name: Assert official tailscale binary is installed from native repo
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_bin.stat.exists
+          - tailscale_verify_bin.stat.executable
+
+    - name: Check Debian APT keyring and repository configuration
+      when: ansible_facts['os_family'] == 'Debian'
+      block:
+        - name: Stat Tailscale APT keyring and source list
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - /usr/share/keyrings/tailscale-archive-keyring.gpg
+            - /etc/apt/sources.list.d/tailscale.list
+          register: tailscale_verify_apt_files
+
+        - name: Assert Debian Tailscale keyring and repo file exist
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_apt_files.results | map(attribute='stat.exists') | list == [true, true]
+
+    - name: Check RedHat DNF repository configuration
+      when: ansible_facts['os_family'] == 'RedHat'
+      block:
+        - name: Read Tailscale DNF repo file
+          ansible.builtin.slurp:
+            path: /etc/yum.repos.d/tailscale.repo
+          register: tailscale_verify_dnf_repo
+
+        - name: Assert RedHat Tailscale DNF repo enforces GPG verification
+          ansible.builtin.assert:
+            that:
+              - "'gpgcheck = 1' in (tailscale_verify_dnf_repo.content | b64decode) or 'gpgcheck=1' in (tailscale_verify_dnf_repo.content | b64decode)"
+              - "'repo_gpgcheck = 1' in (tailscale_verify_dnf_repo.content | b64decode) or 'repo_gpgcheck=1' in (tailscale_verify_dnf_repo.content | b64decode)"
+
+    - name: Verify IPv4 and IPv6 forwarding sysctl drop-in on subnet router (debian-12)
+      when: (tailscale_advertise_routes | default([])) | length > 0
+      block:
+        - name: Read /etc/sysctl.d/99-tailscale.conf
+          ansible.builtin.slurp:
+            path: /etc/sysctl.d/99-tailscale.conf
+          register: tailscale_verify_sysctl
+
+        - name: Assert both IPv4 and IPv6 forwarding are declared
+          ansible.builtin.assert:
+            that:
+              - >-
+                'net.ipv4.ip_forward=1' in tailscale_verify_sysctl_text
+                or 'net.ipv4.ip_forward = 1' in tailscale_verify_sysctl_text
+              - >-
+                'net.ipv6.conf.all.forwarding=1' in tailscale_verify_sysctl_text
+                or 'net.ipv6.conf.all.forwarding = 1' in tailscale_verify_sysctl_text
+          vars:
+            tailscale_verify_sysctl_text: "{{ tailscale_verify_sysctl.content | b64decode }}"
+
+    - name: Verify forwarding sysctl drop-in is absent on non-router node (rocky-9)
+      when: (tailscale_advertise_routes | default([])) | length == 0
+      block:
+        - name: Stat /etc/sysctl.d/99-tailscale.conf
+          ansible.builtin.stat:
+            path: /etc/sysctl.d/99-tailscale.conf
+          register: tailscale_verify_no_sysctl
+
+        - name: Assert forwarding drop-in does not exist
+          ansible.builtin.assert:
+            that:
+              - not tailscale_verify_no_sysctl.stat.exists
+
+    - name: Read mock tailscale state after converge + idempotence
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-tailscale-state.json
+      register: tailscale_verify_state_raw
+
+    - name: Assert converged state and strict idempotence (single up, zero set)
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_state.BackendState == 'Running'
+          - tailscale_verify_state.RunSSH | bool
+          - not (tailscale_verify_state.CorpDNS | bool)
+          - not (tailscale_verify_state.RouteAll | bool)
+          - tailscale_verify_state.AdvertiseTags == ['tag:server']
+          - tailscale_verify_state.AdvertiseRoutes == (tailscale_advertise_routes | default([]))
+          - tailscale_verify_state.up_calls == 1
+          - tailscale_verify_state.set_calls == 0
+      vars:
+        tailscale_verify_state: "{{ tailscale_verify_state_raw.content | b64decode | from_json }}"
+
+    - name: Introduce runtime preference drift to test day-2 tailscale set without authkey
+      ansible.builtin.copy:
+        dest: /var/tmp/mock-tailscale-state.json
+        mode: '0644'
+        content: >-
+          {{
+            {
+              'BackendState': 'Running',
+              'RunSSH': false,
+              'CorpDNS': true,
+              'RouteAll': true,
+              'AdvertiseRoutes': [],
+              'AdvertiseTags': ['tag:server'],
+              'up_calls': 1,
+              'set_calls': 0,
+            } | to_json
+          }}
+
+    - name: Re-run role with empty authkey and expired date to verify day-2 set + non-fatal warning
+      ansible.builtin.include_role:
+        name: tailscale
+      vars:
+        tailscale_install_enabled: false
+        tailscale_manage_service: false
+        tailscale_binary: /usr/local/bin/mock-tailscale
+        tailscale_authkey: ""
+        tailscale_authkey_expires: "2020-01-01"
+        tailscale_sysctl_apply: false
+
+    - name: Read mock tailscale state after day-2 drift healing
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-tailscale-state.json
+      register: tailscale_verify_healed_raw
+
+    - name: Assert tailscale set healed drift without re-authenticating and computed negative expiry
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_healed.RunSSH | bool
+          - not (tailscale_verify_healed.CorpDNS | bool)
+          - not (tailscale_verify_healed.RouteAll | bool)
+          - tailscale_verify_healed.AdvertiseRoutes == (tailscale_advertise_routes | default([]))
+          - tailscale_verify_healed.up_calls == 1
+          - tailscale_verify_healed.set_calls == 1
+          - (tailscale_authkey_days_remaining | int) < 0
+      vars:
+        tailscale_verify_healed: "{{ tailscale_verify_healed_raw.content | b64decode | from_json }}"
+
+    - name: Verify malformed tailscale_authkey_expires fails fast
+      block:
+        - name: Invoke role with invalid expiry date format
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_configure_node: false
+            tailscale_authkey_expires: "2027/01/01"
+            tailscale_sysctl_apply: false
+
+        - name: Fail if malformed expiry date was accepted
+          ansible.builtin.fail:
+            msg: "tailscale role unexpectedly accepted malformed tailscale_authkey_expires"
+      rescue:
+        - name: Confirm expiry format assertion caught invalid date
+          ansible.builtin.assert:
+            that:
+              - "'YYYY-MM-DD' in (ansible_failed_result.msg | default(''))"
+
+    - name: Verify unauthenticated node fails fast when tailscale_authkey is empty
+      block:
+        - name: Reset mock tailscale state to NeedsLogin
+          ansible.builtin.file:
+            path: /var/tmp/mock-tailscale-state.json
+            state: absent
+
+        - name: Attempt initial authentication without tailscale_authkey
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_sysctl_apply: false
+
+        - name: Fail if unauthenticated join succeeded without authkey
+          ansible.builtin.fail:
+            msg: "tailscale role unexpectedly allowed initial join without tailscale_authkey"
+      rescue:
+        - name: Confirm missing authkey assertion fired cleanly
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Require tailscale_authkey when node is not authenticated'

@@ -1,0 +1,105 @@
+---
+- name: Prepare stateful mock tailscale CLI for Molecule testing
+  hosts: all
+  tasks:
+    - name: Deploy stateful mock tailscale CLI shim
+      ansible.builtin.copy:
+        dest: /usr/local/bin/mock-tailscale
+        mode: '0755'
+        content: |
+          #!/usr/bin/env python3
+          import json
+          import os
+          import sys
+
+          STATE_PATH = "/var/tmp/mock-tailscale-state.json"
+          DEFAULT_STATE = {
+              "BackendState": "NeedsLogin",
+              "RunSSH": False,
+              "CorpDNS": True,
+              "RouteAll": False,
+              "AdvertiseRoutes": [],
+              "AdvertiseTags": [],
+              "up_calls": 0,
+              "set_calls": 0,
+          }
+
+          def load_state():
+              if os.path.exists(STATE_PATH):
+                  with open(STATE_PATH, "r", encoding="utf-8") as fh:
+                      return json.load(fh)
+              return dict(DEFAULT_STATE)
+
+          def save_state(state):
+              with open(STATE_PATH, "w", encoding="utf-8") as fh:
+                  json.dump(state, fh)
+
+          def parse_bool(val):
+              return val.lower() in ("true", "1", "yes")
+
+          def apply_flags(state, args, allow_auth=False):
+              saw_auth = False
+              for arg in args:
+                  if arg.startswith("--authkey="):
+                      if not allow_auth:
+                          sys.stderr.write("unexpected --authkey in set\n")
+                          sys.exit(2)
+                      if not arg.split("=", 1)[1]:
+                          sys.stderr.write("empty --authkey\n")
+                          sys.exit(2)
+                      saw_auth = True
+                  elif arg.startswith("--ssh="):
+                      state["RunSSH"] = parse_bool(arg.split("=", 1)[1])
+                  elif arg.startswith("--accept-dns="):
+                      state["CorpDNS"] = parse_bool(arg.split("=", 1)[1])
+                  elif arg.startswith("--accept-routes="):
+                      state["RouteAll"] = parse_bool(arg.split("=", 1)[1])
+                  elif arg.startswith("--advertise-routes="):
+                      raw = arg.split("=", 1)[1].strip()
+                      state["AdvertiseRoutes"] = [r.strip() for r in raw.split(",") if r.strip()] if raw else []
+                  elif arg.startswith("--advertise-tags="):
+                      raw = arg.split("=", 1)[1].strip()
+                      state["AdvertiseTags"] = [t.strip() for t in raw.split(",") if t.strip()] if raw else []
+                  else:
+                      sys.stderr.write(f"unsupported flag: {arg}\n")
+                      sys.exit(2)
+              if allow_auth and not saw_auth:
+                  sys.stderr.write("missing --authkey\n")
+                  sys.exit(2)
+
+          def main():
+              args = sys.argv[1:]
+              state = load_state()
+              if args == ["status", "--json"]:
+                  print(json.dumps({"BackendState": state["BackendState"]}))
+                  return
+              if args == ["debug", "prefs"]:
+                  print(json.dumps({
+                      "RunSSH": state["RunSSH"],
+                      "CorpDNS": state["CorpDNS"],
+                      "RouteAll": state["RouteAll"],
+                      "AdvertiseRoutes": state["AdvertiseRoutes"],
+                      "AdvertiseTags": state["AdvertiseTags"],
+                  }))
+                  return
+              if args and args[0] == "up":
+                  apply_flags(state, args[1:], allow_auth=True)
+                  state["BackendState"] = "Running"
+                  state["up_calls"] += 1
+                  save_state(state)
+                  return
+              if args and args[0] == "set":
+                  apply_flags(state, args[1:], allow_auth=False)
+                  state["set_calls"] += 1
+                  save_state(state)
+                  return
+              sys.stderr.write(f"unsupported command: {args}\n")
+              sys.exit(2)
+
+          if __name__ == "__main__":
+              main()
+
+    - name: Reset mock tailscale state to NeedsLogin before converge
+      ansible.builtin.file:
+        path: /var/tmp/mock-tailscale-state.json
+        state: absent

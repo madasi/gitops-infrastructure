@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  author: madasi
+  description: Provision a least-privilege Proxmox OpenTofu role, user, privsep API token, and SOPS-encrypted credential file
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+
+dependencies: []

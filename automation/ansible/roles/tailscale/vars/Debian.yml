@@ -1,0 +1,9 @@
+---
+tailscale_prereq_packages:
+  - ca-certificates
+tailscale_apt_keyring_url: "https://pkgs.tailscale.com/stable/debian/{{ ansible_facts['distribution_release'] }}.noarmor.gpg"
+tailscale_apt_keyring_path: /usr/share/keyrings/tailscale-archive-keyring.gpg
+tailscale_apt_repo_file: /etc/apt/sources.list.d/tailscale.list
+tailscale_apt_repo_line: >-
+  deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg]
+  https://pkgs.tailscale.com/stable/debian {{ ansible_facts['distribution_release'] }} main

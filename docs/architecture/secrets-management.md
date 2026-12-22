@@ -16,7 +16,8 @@ All sensitive configuration values (Proxmox API tokens, Technitium service crede
 Encryption rules are enforced by `.sops.yaml` at the repository root:
 * **Two-File SOPS Split:**
   * `automation/ansible/inventory/group_vars/all/secrets.sops.yaml` stores human-managed operator secrets (passwords, external API keys, static credentials).
-  * `automation/ansible/inventory/group_vars/all/generated.sops.yaml` *(planned alongside the Ansible role refactor)* will store machine-minted credentials written automatically by Ansible (such as Proxmox API tokens) so automated runs never reformat or overwrite operator comments in `secrets.sops.yaml`.
+  * `automation/ansible/inventory/group_vars/all/generated.sops.yaml` stores machine-minted credentials written automatically by Ansible (such as Proxmox API tokens from `proxmox_tofu_user`) so automated runs never reformat or overwrite operator comments in `secrets.sops.yaml`. Humans do not hand-edit `generated.sops.yaml`.
+  * See [Access & Privilege Traceability Matrix](access-and-privilege-matrix.md) for the scoped privileges, explicit exclusions, and lifecycle/expiry policies of every automation credential.
 * **How Key Selection Works (Encryption vs. Decryption):**
   * **Decryption (`~/.config/sops/age/keys.txt`):** SOPS and the OpenTofu `age` key provider try every `AGE-SECRET-KEY-1...` entry present in `keys.txt` until one matches the recipient metadata embedded in the encrypted file. Keys in `keys.txt` do not need "old" or "new" labels.
   * **Encryption (`.sops.yaml`):** SOPS and `scripts/tofu-age-key-provider.py` encrypt exclusively to the `age1...` public recipient(s) configured in `.sops.yaml` at the repository root—never to unlisted keys in `keys.txt`.
@@ -30,7 +31,7 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
   ```ini
   vars_plugins_enabled = host_group_vars,community.sops.sops
   ```
-* Encrypted `*.sops.yaml` files inside `automation/ansible/inventory/group_vars/all/` (`secrets.sops.yaml`, and planned `generated.sops.yaml`) are decrypted transparently in memory during playbook runs using the operator's local `age` private key (`~/.config/sops/age/keys.txt`).
+* Encrypted `*.sops.yaml` files inside `automation/ansible/inventory/group_vars/all/` (`secrets.sops.yaml`, and `generated.sops.yaml` once populated by `playbooks/bootstrap-proxmox-tofu.yaml`) are decrypted transparently in memory during playbook runs using the operator's local `age` private key (`~/.config/sops/age/keys.txt`).
 * All tasks handling secrets or API tokens enforce `no_log: true` and never output secret values via `debug`.
 
 ### OpenTofu (`automation/terraform/`)
