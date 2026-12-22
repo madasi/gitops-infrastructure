@@ -1,0 +1,7 @@
+# Managed by Ansible (admin_access role). Do not edit manually.
+# OpenSSH uses first-match-wins semantics; the 10- prefix overrides
+# later drop-ins (such as 50-cloud-init.conf) and main sshd_config defaults.
+PermitRootLogin {{ admin_access_permit_root_login }}
+PasswordAuthentication {{ admin_access_password_authentication }}
+KbdInteractiveAuthentication {{ admin_access_kbd_interactive_authentication }}
+PubkeyAuthentication {{ admin_access_pubkey_authentication }}

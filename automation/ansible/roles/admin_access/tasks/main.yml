@@ -1,0 +1,103 @@
+---
+- name: Assert target OS family is supported by admin_access
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] in ['Debian', 'RedHat']
+    fail_msg: "admin_access only supports Debian and RedHat (Rocky Linux) families; got {{ ansible_facts['os_family'] }}."
+
+- name: Load OS-family variables for admin_access
+  ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+
+- name: Assert an SSH public key is provided before hardening SSH
+  ansible.builtin.assert:
+    that:
+      - (admin_access_ssh_public_key | trim | length) > 0
+    fail_msg: "admin_access_ssh_public_key must be non-empty before configuring SSH access."
+
+- name: Install sudo and openssh-server on Debian family
+  become: true
+  ansible.builtin.apt:
+    name: "{{ admin_access_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Install sudo and openssh-server on RedHat family
+  become: true
+  ansible.builtin.dnf:
+    name: "{{ admin_access_packages }}"
+    state: present
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Ensure administrative user exists with deterministic password hash
+  become: true
+  ansible.builtin.user:
+    name: "{{ admin_access_user }}"
+    state: present
+    shell: "{{ admin_access_shell }}"
+    groups: "{{ admin_access_sudo_group }}"
+    append: true
+    create_home: true
+    password: >-
+      {{
+        (admin_access_password | password_hash('sha512', admin_access_password_salt))
+        if (admin_access_password | length) > 0
+        else omit
+      }}
+  no_log: true
+
+- name: Configure validated sudoers drop-in for administrative user
+  become: true
+  ansible.builtin.copy:
+    content: >-
+      {{ admin_access_user }} ALL=(ALL:ALL) {{ 'NOPASSWD: ALL' if (admin_access_sudo_passwordless | bool) else 'ALL' }}
+    dest: "/etc/sudoers.d/{{ admin_access_user }}"
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/sbin/visudo -csf %s
+
+- name: Install authorized SSH public key for administrative user
+  become: true
+  ansible.posix.authorized_key:
+    user: "{{ admin_access_user }}"
+    state: present
+    key: "{{ admin_access_ssh_public_key | trim }}"
+
+- name: Ensure SSH daemon service is enabled and running before validating config
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ admin_access_ssh_service }}"
+    enabled: true
+    state: started
+
+- name: Verify SSH connectivity as administrative user before hardening sshd
+  ansible.builtin.wait_for_connection:
+    timeout: "{{ admin_access_verify_timeout }}"
+  vars:
+    ansible_user: "{{ admin_access_user }}"
+    ansible_become: false
+  when: admin_access_verify_ssh_connection | bool
+
+- name: Ensure sshd_config.d drop-in directory exists
+  become: true
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Deploy validated OpenSSH hardening drop-in
+  become: true
+  ansible.builtin.template:
+    src: 10-admin-access-hardening.conf.j2
+    dest: "{{ admin_access_sshd_dropin_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/sbin/sshd -t -f %s
+  notify:
+    - Validate full sshd configuration
+    - Restart SSH service

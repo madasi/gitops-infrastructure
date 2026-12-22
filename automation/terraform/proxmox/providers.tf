@@ -29,9 +29,9 @@ terraform {
 # Initialize the SOPS provider
 provider "sops" {}
 
-# Read the encrypted variables file from the Ansible directory
+# Read the encrypted variables file from the Ansible inventory directory
 data "sops_file" "secrets" {
-  source_file = "../../ansible/group_vars/all/secrets.sops.yaml"
+  source_file = "../../ansible/inventory/group_vars/all/secrets.sops.yaml"
 }
 
 # Configure the Proxmox provider using the decrypted SOPS data

@@ -1,0 +1,3 @@
+molecule==26.12.0
+molecule-plugins[docker]==26.11.0
+passlib==1.7.4
