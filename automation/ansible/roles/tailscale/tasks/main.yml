@@ -250,12 +250,21 @@
 
             explicit = {k: None for k in TARGETS}
             globbed = {k: None for k in TARGETS}
+            excluded = {k: None for k in TARGETS}
             for path in ordered_files:
                 try:
                     with open(path, "r", encoding="utf-8", errors="replace") as fh:
                         for raw_line in fh:
                             line = raw_line.strip()
                             if not line or line.startswith("#") or line.startswith(";"):
+                                continue
+                            if "=" not in line:
+                                if line.startswith("-"):
+                                    excl_pattern = re.split(r"\s+[#;]", line[1:].strip(), maxsplit=1)[0].strip().replace("/", ".")
+                                    if excl_pattern:
+                                        for target in TARGETS:
+                                            if fnmatch.fnmatchcase(target, excl_pattern):
+                                                excluded[target] = {"value": "excluded", "source": path}
                                 continue
                             m = LINE_RE.match(line)
                             if not m:
@@ -273,14 +282,18 @@
                 except OSError:
                     continue
 
-            effective = {
-                k: (
-                    explicit[k]
-                    if explicit[k] is not None
-                    else (globbed[k] if globbed[k] is not None else {"value": None, "source": None})
-                )
-                for k in TARGETS
-            }
+            effective = {}
+            for k in TARGETS:
+                if explicit[k] is not None and explicit[k]["value"] != "0":
+                    effective[k] = explicit[k]
+                elif excluded[k] is not None:
+                    effective[k] = excluded[k]
+                elif explicit[k] is not None:
+                    effective[k] = explicit[k]
+                elif globbed[k] is not None:
+                    effective[k] = globbed[k]
+                else:
+                    effective[k] = {"value": None, "source": None}
             print(json.dumps(effective))
       register: tailscale_effective_sysctl_cmd
       changed_when: false
