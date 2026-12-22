@@ -84,6 +84,7 @@
                       rtype = params.get("type", "").strip().upper()
                       ip = params.get("ipAddress", "").strip()
                       overwrite = params.get("overwrite", "false").strip().lower() == "true"
+                      disabled = params.get("disabled", "false").strip().lower() == "true"
                       ttl = int(params.get("ttl", "3600"))
                       if zone not in ZONES:
                           self._send_json(200, {"status": "error", "errorMessage": "No such zone"})
@@ -96,7 +97,7 @@
                               "name": domain,
                               "type": rtype,
                               "ttl": ttl,
-                              "disabled": False,
+                              "disabled": disabled,
                               "rData": {"ipAddress": ip},
                           }
                       )

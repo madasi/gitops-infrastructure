@@ -1,5 +1,8 @@
 ---
 # Technitium HTTP API connection settings
+# Uses internal LAN/Tailscale HTTP (:5380) until internal TLS is provisioned.
+# Planned target: switch defaults to HTTPS once internal certs exist while
+# retaining scheme/port overrides for fresh bootstrap and DR fallback.
 dns_records_api_scheme: http
 dns_records_api_host: "{{ ansible_host | default('127.0.0.1') }}"
 dns_records_api_port: 5380
@@ -13,9 +16,16 @@ dns_records_zone: inside.madasi.com
 dns_records_zone_type: Primary
 dns_records_default_ttl: 3600
 
-# Record sources: Ansible inventory IPv4 hosts + optional explicit extra A records.
-# Additive and update-in-place only (existing unmanaged records are preserved).
+# Record sources: only IPv4 hosts in designated inventory groups + optional
+# explicit extra A records. Additive and update-in-place only (existing
+# unmanaged records are preserved). Disabled A records sharing a managed domain
+# fail closed unless dns_records_overwrite_disabled is explicitly set to true.
 dns_records_include_inventory_hosts: true
+dns_records_inventory_groups:
+  - proxmox_hosts
+  - lxc_hosts
+  - dns_servers
+dns_records_overwrite_disabled: false
 dns_records_extra_a_records: []
 # Example extra record format:
 # dns_records_extra_a_records:

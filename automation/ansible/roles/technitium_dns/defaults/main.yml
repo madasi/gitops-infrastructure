@@ -13,6 +13,9 @@ technitium_dns_install_packages:
   - ca-certificates
 
 # Technitium HTTP API settings convergence (upstream forwarders)
+# Uses internal LAN/Tailscale HTTP (:5380) until internal TLS is provisioned.
+# Planned target: switch defaults to HTTPS once internal certs exist while
+# retaining scheme/port overrides for fresh bootstrap and DR fallback.
 technitium_dns_configure_settings: true
 technitium_dns_api_scheme: http
 technitium_dns_api_host: "{{ ansible_host | default('127.0.0.1') }}"

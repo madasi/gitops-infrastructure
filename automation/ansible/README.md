@@ -18,6 +18,19 @@ ansible-playbook playbooks/configure-dns.yaml
 
 > **Note (`harden-proxmox.yaml` always-on repo preflight):** `playbooks/harden-proxmox.yaml` runs a `proxmox_host` repository preflight in `pre_tasks` tagged `always`. Even when you narrow a run with `--tags access` or `--tags ssh`, it validates Debian 12 / Proxmox VE 8 and removes Proxmox Enterprise APT repositories first (configuring No-Subscription repos without running `apt upgrade`) so `admin_access` will not fail on `apt update` on fresh Proxmox hosts.
 
+### Technitium DNS Notes (`playbooks/configure-dns.yaml`)
+
+- **Fresh bootstrap order (`--tags install`):** On a brand-new DNS LXC, `technitium_api_token` does not exist until Technitium is installed and running. Run `--tags install` first so the install exits cleanly (`failed=0`), mint the least-privilege `ansible-svc` API token (Zones + Settings) in Technitium's UI, encrypt it into `inventory/group_vars/all/secrets.sops.yaml`, and then run the full `playbooks/configure-dns.yaml` playbook. *(An untagged run on a fresh host will still install and start `dns.service` first, then stop at the API token assertion.)*
+- **Updating the Technitium installer SHA-256 checksum:** Existing hosts where `/etc/systemd/system/dns.service` already exists skip downloading `install.sh`. For a fresh install (or if an upstream release changes `install.sh` and triggers a checksum mismatch), inspect the script and compute its digest before running:
+  ```bash
+  curl -fsSL https://download.technitium.com/dns/install.sh -o /tmp/technitium-install.sh
+  less /tmp/technitium-install.sh
+  sha256sum /tmp/technitium-install.sh
+  rm /tmp/technitium-install.sh
+  ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
+  ```
+- **API transport (HTTP now, HTTPS planned with explicit fallback):** Both `technitium_dns` and `dns_records` currently default to internal LAN/Tailscale HTTP (`:5380`) with tokens sent in POST form bodies and `Authorization: Bearer` headers (never URL query strings) and `no_log: true`. Once internal TLS is deployed for Technitium, the defaults will switch to HTTPS while preserving explicit scheme/port overrides (`-e technitium_dns_api_scheme=http -e technitium_dns_api_port=5380 -e dns_records_api_scheme=http -e dns_records_api_port=5380`) as a documented fallback for fresh bootstrapping and disaster recovery before certificates exist.
+
 If invoking `ansible-playbook` from the repository root, explicitly pass `ANSIBLE_CONFIG`:
 
 ```bash
