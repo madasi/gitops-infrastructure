@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/tofu-age-key-provider.py."""
+"""Unit and rotation tests for scripts/tofu-age-key-provider.py."""
 
 from __future__ import annotations
 
@@ -22,6 +22,25 @@ def load_key_provider_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def invoke_provider(script: Path, payload: object, key_file: Path) -> dict:
+    env = {**os.environ, "SOPS_AGE_KEY_FILE": str(key_file)}
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        input=json.dumps(payload) + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+        env=env,
+    )
+    lines = proc.stdout.strip().splitlines()
+    if len(lines) != 2:
+        raise AssertionError(f"Expected 2 protocol lines, got {len(lines)}: {proc.stdout!r}")
+    header = json.loads(lines[0])
+    if header != {"magic": "OpenTofu-External-Key-Provider", "version": 1}:
+        raise AssertionError(f"Unexpected protocol header: {header!r}")
+    return json.loads(lines[1])
 
 
 class KeyProviderRecipientTests(unittest.TestCase):
@@ -50,11 +69,15 @@ class KeyProviderRecipientTests(unittest.TestCase):
 
 
 class KeyProviderProtocolTests(unittest.TestCase):
-    @unittest.skipUnless(
-        shutil.which("age") and shutil.which("age-keygen"),
-        "age and age-keygen binaries required for round-trip encryption test",
-    )
-    def test_wrap_unwrap_and_key_rotation_round_trip(self) -> None:
+    def setUp(self) -> None:
+        self.assertIsNotNone(shutil.which("age"), "'age' binary must be installed on PATH")
+        self.assertIsNotNone(
+            shutil.which("age-keygen"), "'age-keygen' binary must be installed on PATH"
+        )
+
+    def test_rotation_from_classic_x25519_to_post_quantum_on_existing_metadata(self) -> None:
+        """Supplying old metadata after changing .sops.yaml must return the old DEK
+        for decryption and a fresh DEK wrapped exclusively for the new recipient."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             scripts_dir = root / "scripts"
@@ -62,80 +85,75 @@ class KeyProviderProtocolTests(unittest.TestCase):
             copied_script = scripts_dir / "tofu-age-key-provider.py"
             shutil.copy2(SCRIPT_PATH, copied_script)
 
-            key1 = root / "key1.txt"
-            key2 = root / "key2.txt"
-            subprocess.run(["age-keygen", "-o", str(key1)], check=True, capture_output=True)
-            subprocess.run(["age-keygen", "-o", str(key2)], check=True, capture_output=True)
-            pub1 = subprocess.run(
-                ["age-keygen", "-y", str(key1)], check=True, capture_output=True, text=True
+            key_old = root / "key-classic.txt"
+            key_new = root / "key-pq.txt"
+            key_both = root / "keys-both.txt"
+
+            subprocess.run(
+                ["age-keygen", "-pq=false", "-o", str(key_old)],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["age-keygen", "-o", str(key_new)],
+                check=True,
+                capture_output=True,
+            )
+            pub_old = subprocess.run(
+                ["age-keygen", "-y", str(key_old)],
+                check=True,
+                capture_output=True,
+                text=True,
             ).stdout.strip()
-            pub2 = subprocess.run(
-                ["age-keygen", "-y", str(key2)], check=True, capture_output=True, text=True
+            pub_new = subprocess.run(
+                ["age-keygen", "-y", str(key_new)],
+                check=True,
+                capture_output=True,
+                text=True,
             ).stdout.strip()
+            self.assertEqual(len(pub_old), 62)
+            self.assertTrue(pub_new.startswith("age1pq1"))
+            self.assertGreater(len(pub_new), 1000)
 
+            key_both.write_text(
+                key_old.read_text(encoding="utf-8") + key_new.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+            # 1. Initial encryption under classic key_old
             (root / ".sops.yaml").write_text(
-                f"creation_rules:\n  - age: '{pub1}'\n", encoding="utf-8"
+                f"creation_rules:\n  - age: '{pub_old}'\n", encoding="utf-8"
             )
-            env = {**os.environ, "SOPS_AGE_KEY_FILE": str(key1)}
+            initial = invoke_provider(copied_script, None, key_old)
+            old_dek = initial["keys"]["encryption_key"]
+            old_wrapped = initial["meta"]["external_data"]["age"]
+            self.assertEqual(initial["keys"]["decryption_key"], old_dek)
 
-            # Initial wrap (external_data = null)
-            wrap_proc = subprocess.run(
-                [sys.executable, str(copied_script)],
-                input="null\n",
-                text=True,
-                capture_output=True,
-                check=True,
-                env=env,
-            )
-            lines = wrap_proc.stdout.strip().splitlines()
-            self.assertEqual(len(lines), 2)
-            header = json.loads(lines[0])
-            payload = json.loads(lines[1])
-            self.assertEqual(header["magic"], "OpenTofu-External-Key-Provider")
-            self.assertEqual(header["version"], 1)
-            wrapped_b64 = payload["meta"]["external_data"]["age"]
-            dek_b64 = payload["keys"]["encryption_key"]
-
-            # Unwrap with key1
-            unwrap_proc = subprocess.run(
-                [sys.executable, str(copied_script)],
-                input=json.dumps({"external_data": {"age": wrapped_b64}}) + "\n",
-                text=True,
-                capture_output=True,
-                check=True,
-                env=env,
-            )
-            unwrap_payload = json.loads(unwrap_proc.stdout.strip().splitlines()[1])
-            self.assertEqual(unwrap_payload["keys"]["decryption_key"], dek_b64)
-
-            # Rotate .sops.yaml to pub2 and verify fresh wrap decrypts with key2 only
+            # 2. Switch .sops.yaml to post-quantum key_new and invoke WITH old metadata
             (root / ".sops.yaml").write_text(
-                f"creation_rules:\n  - age: '{pub2}'\n", encoding="utf-8"
+                f"creation_rules:\n  - age: '{pub_new}'\n", encoding="utf-8"
             )
-            env_key2 = {**os.environ, "SOPS_AGE_KEY_FILE": str(key2)}
-            wrap2_proc = subprocess.run(
-                [sys.executable, str(copied_script)],
-                input="null\n",
-                text=True,
-                capture_output=True,
-                check=True,
-                env=env_key2,
+            rotated = invoke_provider(
+                copied_script, {"external_data": {"age": old_wrapped}}, key_both
             )
-            wrap2_payload = json.loads(wrap2_proc.stdout.strip().splitlines()[1])
-            wrapped2_b64 = wrap2_payload["meta"]["external_data"]["age"]
-            unwrap2_proc = subprocess.run(
-                [sys.executable, str(copied_script)],
-                input=json.dumps({"external_data": {"age": wrapped2_b64}}) + "\n",
-                text=True,
-                capture_output=True,
-                check=True,
-                env=env_key2,
+            new_dek = rotated["keys"]["encryption_key"]
+            new_wrapped = rotated["meta"]["external_data"]["age"]
+
+            self.assertEqual(rotated["keys"]["decryption_key"], old_dek)
+            self.assertNotEqual(new_dek, old_dek)
+            self.assertNotEqual(new_wrapped, old_wrapped)
+
+            # 3. Resulting metadata decrypts with ONLY key_new (old key can be retired)
+            verified = invoke_provider(
+                copied_script, {"external_data": {"age": new_wrapped}}, key_new
             )
-            unwrap2_payload = json.loads(unwrap2_proc.stdout.strip().splitlines()[1])
-            self.assertEqual(
-                unwrap2_payload["keys"]["decryption_key"],
-                wrap2_payload["keys"]["encryption_key"],
-            )
+            self.assertEqual(verified["keys"]["decryption_key"], new_dek)
+
+            # 4. Resulting metadata CANNOT be decrypted with ONLY key_old
+            with self.assertRaises(subprocess.CalledProcessError):
+                invoke_provider(
+                    copied_script, {"external_data": {"age": new_wrapped}}, key_old
+                )
 
 
 if __name__ == "__main__":

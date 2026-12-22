@@ -43,6 +43,27 @@ def get_age_recipients(repo_root: Path, key_file: Path) -> list[str]:
     raise RuntimeError("No age1... recipient found in .sops.yaml or age key file.")
 
 
+def wrap_key(raw_key: bytes, recipients: list[str]) -> str:
+    cmd = ["age"]
+    for recipient in recipients:
+        cmd.extend(["-r", recipient])
+    enc = subprocess.run(cmd, input=raw_key, capture_output=True, check=True)
+    return base64.b64encode(enc.stdout).decode("ascii")
+
+
+def unwrap_key(wrapped_b64: str, key_file: Path) -> bytes:
+    if not key_file.is_file():
+        raise RuntimeError(f"age private key not found at {key_file}")
+    wrapped_bytes = base64.b64decode(wrapped_b64)
+    dec = subprocess.run(
+        ["age", "-d", "-i", str(key_file)],
+        input=wrapped_bytes,
+        capture_output=True,
+        check=True,
+    )
+    return dec.stdout
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     key_file = get_age_key_file()
@@ -58,36 +79,27 @@ def main() -> int:
 
     incoming = json.loads(raw_request)
     ext_data = incoming.get("external_data") if isinstance(incoming, dict) else None
-    wrapped_b64 = ext_data.get("age") if isinstance(ext_data, dict) else None
+    incoming_wrapped_b64 = ext_data.get("age") if isinstance(ext_data, dict) else None
 
-    if wrapped_b64:
-        if not key_file.is_file():
-            raise RuntimeError(f"age private key not found at {key_file}")
-        wrapped_bytes = base64.b64decode(wrapped_b64)
-        dec = subprocess.run(
-            ["age", "-d", "-i", str(key_file)],
-            input=wrapped_bytes,
-            capture_output=True,
-            check=True,
-        )
-        raw_key = dec.stdout
+    # Always mint a fresh DEK wrapped for the currently configured recipient(s)
+    # so key rotation works on both fresh-wrap and existing-metadata calls.
+    encryption_key = os.urandom(32)
+    recipients = get_age_recipients(repo_root, key_file)
+    new_wrapped_b64 = wrap_key(encryption_key, recipients)
+
+    if incoming_wrapped_b64:
+        decryption_key = unwrap_key(incoming_wrapped_b64, key_file)
     else:
-        raw_key = os.urandom(32)
-        cmd = ["age"]
-        for recipient in get_age_recipients(repo_root, key_file):
-            cmd.extend(["-r", recipient])
-        enc = subprocess.run(cmd, input=raw_key, capture_output=True, check=True)
-        wrapped_b64 = base64.b64encode(enc.stdout).decode("ascii")
+        decryption_key = encryption_key
 
-    raw_b64 = base64.b64encode(raw_key).decode("ascii")
     response = {
         "keys": {
-            "encryption_key": raw_b64,
-            "decryption_key": raw_b64,
+            "encryption_key": base64.b64encode(encryption_key).decode("ascii"),
+            "decryption_key": base64.b64encode(decryption_key).decode("ascii"),
         },
         "meta": {
             "external_data": {
-                "age": wrapped_b64,
+                "age": new_wrapped_b64,
             }
         },
     }
