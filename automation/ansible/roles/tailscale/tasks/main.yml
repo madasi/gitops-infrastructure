@@ -198,72 +198,109 @@
   tags:
     - config
   block:
-    - name: Discover remaining persistent sysctl drop-in files
-      ansible.builtin.find:
-        paths:
-          - /etc/sysctl.d
-          - /run/sysctl.d
-          - /usr/lib/sysctl.d
-          - /lib/sysctl.d
-        patterns: '*.conf'
-      register: tailscale_sysctl_dropins
-      failed_when: false
+    - name: Resolve effective persistent sysctl forwarding values using sysctl.d(5) precedence
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] | default('python3') }}"
+          - -c
+          - |
+            import json
+            import os
+            import re
 
-    - name: Check whether /etc/sysctl.conf exists
-      ansible.builtin.stat:
-        path: /etc/sysctl.conf
-      register: tailscale_sysctl_main_conf
+            TARGETS = {"net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding"}
+            DIRS = [
+                "/etc/sysctl.d",
+                "/run/sysctl.d",
+                "/usr/local/lib/sysctl.d",
+                "/usr/lib/sysctl.d",
+                "/lib/sysctl.d",
+            ]
+            LINE_RE = re.compile(r"^\s*-?([A-Za-z0-9_./-]+)\s*=\s*(.*?)\s*$")
 
-    - name: Read remaining persistent sysctl configuration files
-      ansible.builtin.slurp:
-        path: "{{ item }}"
-      loop: >-
-        {{
-          (['/etc/sysctl.conf'] if (tailscale_sysctl_main_conf.stat.exists | default(false)) else [])
-          + (tailscale_sysctl_dropins.files | default([]) | map(attribute='path') | sort | list)
-        }}
-      register: tailscale_sysctl_conf_contents
+            seen_dirs = set()
+            by_name = {}
+            for d in DIRS:
+                if not os.path.isdir(d):
+                    continue
+                rd = os.path.realpath(d)
+                if rd in seen_dirs:
+                    continue
+                seen_dirs.add(rd)
+                try:
+                    entries = sorted(os.listdir(d))
+                except OSError:
+                    continue
+                for name in entries:
+                    if not name.endswith(".conf"):
+                        continue
+                    if name in by_name:
+                        continue
+                    path = os.path.join(d, name)
+                    if os.path.islink(path) and os.path.realpath(path) == "/dev/null":
+                        by_name[name] = None
+                    elif os.path.isfile(path):
+                        by_name[name] = path
 
-    - name: Initialize conflicting persistent forwarding file lists
+            ordered_files = [by_name[name] for name in sorted(by_name) if by_name[name] is not None]
+            seen_real = {os.path.realpath(p) for p in ordered_files}
+            if os.path.isfile("/etc/sysctl.conf") and os.path.realpath("/etc/sysctl.conf") not in seen_real:
+                ordered_files.append("/etc/sysctl.conf")
+
+            effective = {k: {"value": None, "source": None} for k in TARGETS}
+            for path in ordered_files:
+                try:
+                    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                        for raw_line in fh:
+                            line = raw_line.strip()
+                            if not line or line.startswith("#") or line.startswith(";"):
+                                continue
+                            m = LINE_RE.match(line)
+                            if not m:
+                                continue
+                            key = m.group(1).replace("/", ".")
+                            if key not in TARGETS:
+                                continue
+                            val = re.split(r"\s+[#;]", m.group(2), maxsplit=1)[0].strip()
+                            effective[key] = {"value": val, "source": path}
+                except OSError:
+                    continue
+
+            print(json.dumps(effective))
+      register: tailscale_effective_sysctl_cmd
+      changed_when: false
+
+    - name: Identify effective persistent sysctl forwarding conflicts
       ansible.builtin.set_fact:
-        tailscale_ipv4_forwarding_conflicts: []
-        tailscale_ipv6_forwarding_conflicts: []
-
-    - name: Detect persistent sysctl files that still enable IPv4 or IPv6 forwarding
-      ansible.builtin.set_fact:
-        tailscale_ipv4_forwarding_conflicts: >-
+        tailscale_forwarding_conflicts: >-
           {{
-            tailscale_ipv4_forwarding_conflicts
-            + (
-              [item.source]
-              if (item.content | b64decode) is search('(?m)^[ \t]*-?net[./]ipv4[./]ip_forward[ \t]*=[ \t]*[1-9][0-9]*([ \t]*([#;].*)?)?$')
-              else []
-            )
+            {
+              'net.ipv4.ip_forward': (
+                [tailscale_effective_sysctl['net.ipv4.ip_forward'].source]
+                if (
+                  tailscale_effective_sysctl['net.ipv4.ip_forward'].value is not none
+                  and (tailscale_effective_sysctl['net.ipv4.ip_forward'].value | trim) != '0'
+                )
+                else []
+              ),
+              'net.ipv6.conf.all.forwarding': (
+                [tailscale_effective_sysctl['net.ipv6.conf.all.forwarding'].source]
+                if (
+                  tailscale_effective_sysctl['net.ipv6.conf.all.forwarding'].value is not none
+                  and (tailscale_effective_sysctl['net.ipv6.conf.all.forwarding'].value | trim) != '0'
+                )
+                else []
+              ),
+            }
           }}
-        tailscale_ipv6_forwarding_conflicts: >-
-          {{
-            tailscale_ipv6_forwarding_conflicts
-            + (
-              [item.source]
-              if (item.content | b64decode) is search('(?m)^[ \t]*-?net[./]ipv6[./]conf[./]all[./]forwarding[ \t]*=[ \t]*[1-9][0-9]*([ \t]*([#;].*)?)?$')
-              else []
-            )
-          }}
-      loop: "{{ tailscale_sysctl_conf_contents.results | default([]) }}"
-      loop_control:
-        label: "{{ item.source }}"
+      vars:
+        tailscale_effective_sysctl: "{{ tailscale_effective_sysctl_cmd.stdout | from_json }}"
 
-    - name: Map persistent forwarding conflicts by sysctl key
-      ansible.builtin.set_fact:
-        tailscale_forwarding_conflicts:
-          net.ipv4.ip_forward: "{{ tailscale_ipv4_forwarding_conflicts }}"
-          net.ipv6.conf.all.forwarding: "{{ tailscale_ipv6_forwarding_conflicts }}"
-
-    - name: Warn when another persistent sysctl file still enables forwarding
+    - name: Warn when effective persistent sysctl configuration still enables forwarding
       ansible.builtin.debug:
         msg: >-
-          WARNING: Leaving live {{ item.key }} unchanged because another persistent sysctl
-          configuration still enables it: {{ item.value | join(', ') }}.
+          WARNING: Leaving live {{ item.key }} unchanged because effective persistent sysctl
+          configuration still enables it ({{ item.value | join(', ') }}).
       loop: "{{ tailscale_forwarding_conflicts | dict2items }}"
       loop_control:
         label: "{{ item.key }}"
