@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+WEB_JS="{{ proxmox_host_web_js_path }}"
+
+if [ ! -s "$WEB_JS" ]; then
+  printf '%s\n' "not-installed"
+  exit 0
+fi
+
+if grep -q "NoMoreNagging" "$WEB_JS"; then
+  printf '%s\n' "already-patched"
+  exit 0
+fi
+
+if ! grep -q "data\.status" "$WEB_JS"; then
+  printf '%s\n' "unmatched"
+  exit 0
+fi
+
+sed -i -e "/data\.status/ s/!//" -e "/data\.status/ s/active/NoMoreNagging/" "$WEB_JS"
+
+if grep -q "NoMoreNagging" "$WEB_JS"; then
+  printf '%s\n' "patched"
+else
+  printf '%s\n' "unmatched"
+fi

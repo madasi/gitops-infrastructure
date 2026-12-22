@@ -1,0 +1,95 @@
+---
+- name: Verify proxmox_host role state
+  hosts: all
+  tasks:
+    - name: Read lid-close systemd-logind drop-in
+      ansible.builtin.slurp:
+        src: /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
+      register: proxmox_host_verify_lid_dropin
+
+    - name: Assert lid-close ignore directives are configured
+      ansible.builtin.assert:
+        that:
+          - "'HandleLidSwitch=ignore' in (proxmox_host_verify_lid_dropin.content | b64decode)"
+          - "'HandleLidSwitchExternalPower=ignore' in (proxmox_host_verify_lid_dropin.content | b64decode)"
+
+    - name: Check that Enterprise repository files were removed
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/apt/sources.list.d/pve-enterprise.list
+        - /etc/apt/sources.list.d/pve-enterprise.sources
+        - /etc/apt/sources.list.d/ceph.sources
+      register: proxmox_host_verify_enterprise_files
+
+    - name: Assert all Enterprise repository files are absent
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+      loop: "{{ proxmox_host_verify_enterprise_files.results }}"
+
+    - name: Read /etc/apt/sources.list
+      ansible.builtin.slurp:
+        src: /etc/apt/sources.list
+      register: proxmox_host_verify_sources_list
+
+    - name: Assert no enterprise.proxmox.com entries remain in sources.list
+      ansible.builtin.assert:
+        that:
+          - "'enterprise.proxmox.com' not in (proxmox_host_verify_sources_list.content | b64decode)"
+
+    - name: Read Proxmox and Ceph No-Subscription repository files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/apt/sources.list.d/pve-no-subscription.list
+        - /etc/apt/sources.list.d/ceph.list
+      register: proxmox_host_verify_nosub_repos
+
+    - name: Assert No-Subscription repositories are configured
+      ansible.builtin.assert:
+        that:
+          - "'pve-no-subscription' in (proxmox_host_verify_nosub_repos.results[0].content | b64decode)"
+          - "'ceph-squid bookworm no-subscription' in (proxmox_host_verify_nosub_repos.results[1].content | b64decode)"
+
+    - name: Check nag removal script permissions
+      ansible.builtin.stat:
+        path: /usr/local/bin/pve-remove-nag.sh
+      register: proxmox_host_verify_nag_script
+
+    - name: Assert nag removal script exists and is executable
+      ansible.builtin.assert:
+        that:
+          - proxmox_host_verify_nag_script.stat.exists
+          - proxmox_host_verify_nag_script.stat.executable
+
+    - name: Read APT Post-Invoke hook
+      ansible.builtin.slurp:
+        src: /etc/apt/apt.conf.d/no-nag-script
+      register: proxmox_host_verify_apt_hook
+
+    - name: Assert APT Post-Invoke hook invokes nag removal script
+      ansible.builtin.assert:
+        that:
+          - "'/usr/local/bin/pve-remove-nag.sh' in (proxmox_host_verify_apt_hook.content | b64decode)"
+
+    - name: Read patched synthetic proxmoxlib.js fixture
+      ansible.builtin.slurp:
+        src: /usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
+      register: proxmox_host_verify_proxmoxlib
+
+    - name: Assert subscription nag was patched cleanly
+      ansible.builtin.assert:
+        that:
+          - "'NoMoreNagging' in (proxmox_host_verify_proxmoxlib.content | b64decode)"
+          - "'!== ' not in (proxmox_host_verify_proxmoxlib.content | b64decode)"
+
+    - name: Re-run nag removal script directly to confirm idempotent output
+      ansible.builtin.command: /usr/local/bin/pve-remove-nag.sh
+      register: proxmox_host_verify_nag_rerun
+      changed_when: false
+
+    - name: Assert repeat invocation reports already-patched
+      ansible.builtin.assert:
+        that:
+          - (proxmox_host_verify_nag_rerun.stdout | trim) == 'already-patched'

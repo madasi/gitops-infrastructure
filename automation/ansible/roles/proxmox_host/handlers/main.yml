@@ -1,0 +1,18 @@
+---
+- name: Restart systemd-logind
+  ansible.builtin.systemd_service:
+    name: systemd-logind
+    state: restarted
+
+- name: Check if pveproxy service is present before restarting
+  ansible.builtin.stat:
+    path: /lib/systemd/system/pveproxy.service
+  register: proxmox_host_pveproxy_unit
+  listen: Restart pveproxy
+
+- name: Restart pveproxy service when installed
+  ansible.builtin.systemd_service:
+    name: pveproxy
+    state: restarted
+  when: proxmox_host_pveproxy_unit.stat.exists
+  listen: Restart pveproxy

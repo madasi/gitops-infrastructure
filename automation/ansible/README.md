@@ -10,6 +10,8 @@ Run Ansible from inside `automation/ansible/` so Ansible loads `automation/ansib
 cd automation/ansible
 ansible-playbook playbooks/baseline-access.yaml --syntax-check
 ansible-playbook playbooks/baseline-access.yaml --limit dns-primary --tags access
+ansible-playbook playbooks/harden-proxmox.yaml --limit pve-acer
+ansible-playbook playbooks/harden-proxmox.yaml --limit pve-dell01 --tags proxmox
 ```
 
 If invoking `ansible-playbook` from the repository root, explicitly pass `ANSIBLE_CONFIG`:
@@ -31,5 +33,8 @@ Requires Docker and the packages in `requirements-ci-molecule.txt` (in a virtual
 
 ```bash
 cd automation/ansible/roles/admin_access
+molecule test
+
+cd ../proxmox_host
 molecule test
 ```

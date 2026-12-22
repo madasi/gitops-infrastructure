@@ -1,0 +1,12 @@
+---
+- name: Harden and Prepare Bare-Metal Proxmox Hosts
+  hosts: proxmox_hosts
+  become: true
+  roles:
+    - role: proxmox_host
+      tags:
+        - proxmox
+    - role: admin_access
+      tags:
+        - access
+        - ssh
