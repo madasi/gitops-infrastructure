@@ -3,6 +3,8 @@ driver:
   name: docker
 platforms:
   - name: debian-12
+    groups:
+      - proxmox_hosts
     # Pinned geerlingguy/docker-debian12-ansible (2026-12-20)
     image: geerlingguy/docker-debian12-ansible@sha256:05173bf02b7089a89f76c12922250d06c9de88f73d267e2ff96fe01173491b53
     pre_build_image: true

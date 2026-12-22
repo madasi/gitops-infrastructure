@@ -62,3 +62,10 @@
         or (proxmox_host_pve_nosub_repo.changed | default(false))
         or (proxmox_host_ceph_nosub_repo.changed | default(false))
       }}
+
+- name: Refresh APT cache after Proxmox repository definitions changed
+  ansible.builtin.apt:
+    update_cache: true
+  when:
+    - proxmox_host_refresh_apt_cache_on_repo_change | bool
+    - proxmox_host_apt_repos_changed | default(false) | bool

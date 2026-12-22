@@ -234,6 +234,8 @@
       ansible.builtin.include_role:
         name: proxmox_host
         tasks_from: repos.yml
+      vars:
+        proxmox_host_refresh_apt_cache_on_repo_change: false
 
     - name: Check sentinel Enterprise repository file after standalone repo preflight
       ansible.builtin.stat:
@@ -246,6 +248,59 @@
           - not proxmox_host_verify_sentinel_after_preflight.stat.exists
           - proxmox_host_repos_preflight_done | default(false)
           - proxmox_host_apt_repos_changed | default(false)
+
+    - name: Seed sentinel Enterprise repository file for --tags access playbook test
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/pve-enterprise.list
+        content: "sentinel-tagged-run\n"
+        mode: '0644'
+
+    - name: Remove lid-close drop-in temporarily to prove --tags access skips full proxmox_host role
+      ansible.builtin.file:
+        path: /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
+        state: absent
+
+    - name: Execute playbooks/harden-proxmox.yaml with --tags access against Molecule container
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/../../../../playbooks/harden-proxmox.yaml"
+          - --tags
+          - access
+          - -e
+          - >-
+            {{
+              {
+                'proxmox_host_refresh_apt_cache_on_repo_change': false,
+                'admin_access_ssh_public_key': 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIValidationOnlyPlaceholderKey0000000000000 verify@molecule',
+                'admin_access_sudo_passwordless': true,
+                'admin_access_verify_ssh_connection': false,
+              } | to_json
+            }}
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      register: proxmox_host_verify_tagged_playbook
+      changed_when: false
+
+    - name: Check Enterprise sentinel, lid drop-in, and admin_access drop-in after --tags access run
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/apt/sources.list.d/pve-enterprise.list
+        - /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
+        - /etc/ssh/sshd_config.d/10-admin-access-hardening.conf
+      register: proxmox_host_verify_tagged_state
+
+    - name: Assert --tags access ran repo preflight and admin_access while skipping full proxmox_host role
+      ansible.builtin.assert:
+        that:
+          - not proxmox_host_verify_tagged_state.results[0].stat.exists
+          - not proxmox_host_verify_tagged_state.results[1].stat.exists
+          - proxmox_host_verify_tagged_state.results[2].stat.exists
 
     - name: Clean up temporary negative-test fixtures
       ansible.builtin.file:

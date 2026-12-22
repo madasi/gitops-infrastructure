@@ -47,7 +47,12 @@
 - name: Update APT cache and upgrade system packages
   ansible.builtin.apt:
     update_cache: true
-    cache_valid_time: "{{ 0 if (proxmox_host_apt_repos_changed | bool) else 3600 }}"
+    cache_valid_time: >-
+      {{
+        0
+        if ((proxmox_host_apt_repos_changed | default(false) | bool) and not (proxmox_host_refresh_apt_cache_on_repo_change | bool))
+        else 3600
+      }}
     upgrade: dist
   when: proxmox_host_run_apt_upgrade | bool
 
@@ -56,7 +61,16 @@
     name: "{{ proxmox_host_packages }}"
     state: present
     update_cache: true
-    cache_valid_time: "{{ 0 if ((proxmox_host_apt_repos_changed | bool) and not (proxmox_host_run_apt_upgrade | bool)) else 3600 }}"
+    cache_valid_time: >-
+      {{
+        0
+        if (
+          (proxmox_host_apt_repos_changed | default(false) | bool)
+          and not (proxmox_host_refresh_apt_cache_on_repo_change | bool)
+          and not (proxmox_host_run_apt_upgrade | bool)
+        )
+        else 3600
+      }}
   when: (proxmox_host_packages | length) > 0
 
 - name: Run subscription nag removal script idempotently

@@ -2,6 +2,15 @@
 - name: Prepare synthetic Proxmox VE 8 host, enterprise repo, and web UI fixtures
   hosts: all
   tasks:
+    - name: Pre-install sudo and openssh-server from standard Debian repos before Proxmox repo tests
+      ansible.builtin.apt:
+        name:
+          - sudo
+          - openssh-server
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
     - name: Seed synthetic Proxmox VE 8 pveversion binary for version-guard tests
       ansible.builtin.copy:
         dest: /usr/bin/pveversion
