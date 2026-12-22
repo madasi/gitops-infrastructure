@@ -137,9 +137,15 @@ jobs:
           ansible-lint --strict automation/ansible/
 
   molecule-test:
-    name: Ansible Role Molecule Tests
+    name: "Ansible Role Molecule Tests (${{ matrix.role }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        role:
+          - admin_access
+          - proxmox_host
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,8 +162,8 @@ jobs:
           python -m pip install -r requirements-ci-ansible.txt -r requirements-ci-molecule.txt
           ansible-galaxy collection install -r automation/ansible/requirements.yml
 
-      - name: Run Molecule tests for admin_access (Debian 12 + Rocky 9)
-        working-directory: automation/ansible/roles/admin_access
+      - name: "Run Molecule tests for ${{ matrix.role }}"
+        working-directory: "automation/ansible/roles/${{ matrix.role }}"
         run: molecule test
 
   sops-ciphertext-check:

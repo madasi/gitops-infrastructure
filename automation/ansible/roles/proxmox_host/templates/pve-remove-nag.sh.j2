@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+WEB_JS="{{ proxmox_host_web_js_path }}"
+RESTART_PVEPROXY=0
+
+if [ "${1:-}" = "--restart-pveproxy" ]; then
+  RESTART_PVEPROXY=1
+fi
+
+if [ ! -s "$WEB_JS" ]; then
+  printf '%s\n' "not-installed"
+  exit 0
+fi
+
+if grep -q "NoMoreNagging" "$WEB_JS"; then
+  printf '%s\n' "already-patched"
+  exit 0
+fi
+
+if ! grep -q "data\.status" "$WEB_JS"; then
+  printf '%s\n' "unmatched"
+  exit 0
+fi
+
+sed -i -e "/data\.status/ s/!//" -e "/data\.status/ s/active/NoMoreNagging/" "$WEB_JS"
+
+if grep -q "NoMoreNagging" "$WEB_JS"; then
+  if [ "$RESTART_PVEPROXY" -eq 1 ] && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet pveproxy; then
+    systemctl restart pveproxy
+  fi
+  printf '%s\n' "patched"
+else
+  printf '%s\n' "unmatched"
+fi

@@ -1,0 +1,11 @@
+---
+- name: Converge proxmox_host role
+  hosts: all
+  vars:
+    # Plain Debian 12 container lacks the Proxmox APT GPG key and pveam binary.
+    proxmox_host_refresh_apt_cache_on_repo_change: false
+    proxmox_host_run_apt_upgrade: false
+    proxmox_host_packages: []
+    proxmox_host_manage_lxc_templates: false
+  roles:
+    - role: proxmox_host

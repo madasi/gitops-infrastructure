@@ -1,0 +1,127 @@
+---
+- name: Validate Proxmox VE target host
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Ensure systemd logind.conf.d drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/logind.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: proxmox_host_ignore_lid_switch | bool
+
+- name: Configure laptop lid-close ignore drop-in for Proxmox host
+  ansible.builtin.template:
+    src: 10-proxmox-lid-ignore.conf.j2
+    dest: "{{ proxmox_host_logind_dropin_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart systemd-logind
+  when: proxmox_host_ignore_lid_switch | bool
+
+- name: Configure Proxmox No-Subscription APT repositories if not already run in preflight
+  ansible.builtin.include_tasks: repos.yml
+  when: not (proxmox_host_repos_preflight_done | default(false) | bool)
+
+- name: Deploy persistent Proxmox subscription nag removal script
+  ansible.builtin.template:
+    src: pve-remove-nag.sh.j2
+    dest: "{{ proxmox_host_nag_script_path }}"
+    owner: root
+    group: root
+    mode: '0755'
+  when: proxmox_host_remove_subscription_nag | bool
+
+- name: Configure APT Post-Invoke hook for subscription nag removal
+  ansible.builtin.copy:
+    dest: "{{ proxmox_host_nag_apt_hook_path }}"
+    content: |
+      DPkg::Post-Invoke { "{{ proxmox_host_nag_script_path }} --restart-pveproxy"; };
+    owner: root
+    group: root
+    mode: '0644'
+  when: proxmox_host_remove_subscription_nag | bool
+
+- name: Update APT cache and upgrade system packages
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: >-
+      {{
+        0
+        if ((proxmox_host_apt_repos_changed | default(false) | bool) and not (proxmox_host_refresh_apt_cache_on_repo_change | bool))
+        else 3600
+      }}
+    upgrade: dist
+  when: proxmox_host_run_apt_upgrade | bool
+
+- name: Ensure essential host utilities are installed
+  ansible.builtin.apt:
+    name: "{{ proxmox_host_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: >-
+      {{
+        0
+        if (
+          (proxmox_host_apt_repos_changed | default(false) | bool)
+          and not (proxmox_host_refresh_apt_cache_on_repo_change | bool)
+          and not (proxmox_host_run_apt_upgrade | bool)
+        )
+        else 3600
+      }}
+  when: (proxmox_host_packages | length) > 0
+
+- name: Run subscription nag removal script idempotently
+  ansible.builtin.command: "{{ proxmox_host_nag_script_path }}"
+  register: proxmox_host_nag_removal
+  changed_when: (proxmox_host_nag_removal.stdout | trim) == 'patched'
+  notify: Restart pveproxy
+  when: proxmox_host_remove_subscription_nag | bool
+
+- name: Check whether pveam is installed on target host
+  ansible.builtin.stat:
+    path: /usr/bin/pveam
+  register: proxmox_host_pveam_bin
+  when: proxmox_host_manage_lxc_templates | bool
+
+- name: Assert pveam is available when LXC template management is enabled
+  ansible.builtin.assert:
+    that:
+      - proxmox_host_pveam_bin.stat.exists
+    fail_msg: "/usr/bin/pveam not found; set proxmox_host_manage_lxc_templates: false on non-Proxmox test targets."
+  when: proxmox_host_manage_lxc_templates | bool
+
+- name: Update Proxmox appliance template database
+  ansible.builtin.command: /usr/bin/pveam update
+  changed_when: false
+  when: proxmox_host_manage_lxc_templates | bool
+
+- name: Download latest matching LXC appliance template if missing
+  ansible.builtin.shell: |
+    set -euo pipefail
+    pattern={{ proxmox_host_lxc_template_pattern | quote }}
+    storage={{ proxmox_host_lxc_template_storage | quote }}
+    available_templates="$(/usr/bin/pveam available -section system)"
+    template="$(printf '%s\n' "${available_templates}" | awk -v pat="${pattern}" '$2 ~ pat {print $2}' | sort -V | tail -n 1)"
+    if [ -z "${template}" ]; then
+      echo "No matching template found for pattern ${pattern}" >&2
+      exit 1
+    fi
+    installed_templates="$(/usr/bin/pveam list "${storage}")"
+    if ! printf '%s\n' "${installed_templates}" | awk -v suffix="/${template}" '
+      length($1) >= length(suffix) &&
+      substr($1, length($1) - length(suffix) + 1) == suffix { found = 1 }
+      END { exit !found }
+    '; then
+      /usr/bin/pveam download "${storage}" "${template}"
+      echo "changed:${template}"
+    else
+      echo "exists:${template}"
+    fi
+  args:
+    executable: /bin/bash
+  register: proxmox_host_template_download
+  changed_when: "'changed:' in proxmox_host_template_download.stdout"
+  when: proxmox_host_manage_lxc_templates | bool

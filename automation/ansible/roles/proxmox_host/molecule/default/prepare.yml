@@ -1,0 +1,80 @@
+---
+- name: Prepare synthetic Proxmox VE 8 host, enterprise repo, and web UI fixtures
+  hosts: all
+  tasks:
+    - name: Pre-install sudo and openssh-server from standard Debian repos before Proxmox repo tests
+      ansible.builtin.apt:
+        name:
+          - sudo
+          - openssh-server
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Seed synthetic Proxmox VE 8 pveversion binary for version-guard tests
+      ansible.builtin.copy:
+        dest: /usr/bin/pveversion
+        content: |
+          #!/bin/sh
+          printf '%s\n' 'pve-manager/8.3.1/molecule (running kernel: 6.8.12-4-pve)'
+        mode: '0755'
+
+    - name: Seed synthetic pveproxy systemd unit to verify restart behavior
+      ansible.builtin.copy:
+        dest: /lib/systemd/system/pveproxy.service
+        content: |
+          [Unit]
+          Description=Synthetic pveproxy service for Molecule tests
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/sh -c 'echo restarted >> /run/pveproxy-restarts.log'
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: '0644'
+
+    - name: Start synthetic pveproxy service and reload systemd daemon
+      ansible.builtin.systemd_service:
+        name: pveproxy
+        state: started
+        daemon_reload: true
+
+    - name: Reset synthetic pveproxy restart counter before converge
+      ansible.builtin.copy:
+        dest: /run/pveproxy-restarts.log
+        content: ""
+        mode: '0644'
+
+    - name: Seed stale Proxmox Enterprise repository files for cleanup test
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        content: "deb https://enterprise.proxmox.com/debian/pve bookworm pve-enterprise\n"
+        mode: '0644'
+      loop:
+        - /etc/apt/sources.list.d/pve-enterprise.list
+        - /etc/apt/sources.list.d/pve-enterprise.sources
+        - /etc/apt/sources.list.d/ceph.sources
+
+    - name: Seed enterprise.proxmox.com line in /etc/apt/sources.list
+      ansible.builtin.lineinfile:
+        path: /etc/apt/sources.list
+        line: "deb https://enterprise.proxmox.com/debian/pve bookworm pve-enterprise"
+        create: true
+        mode: '0644'
+
+    - name: Create synthetic proxmox-widget-toolkit directory
+      ansible.builtin.file:
+        path: /usr/share/javascript/proxmox-widget-toolkit
+        state: directory
+        mode: '0755'
+
+    - name: Seed synthetic proxmoxlib.js fixture with subscription check
+      ansible.builtin.copy:
+        dest: /usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
+        content: |
+          if (res.data.status.toLowerCase() !== 'active') {
+            Ext.Msg.show({ title: gettext('No valid subscription') });
+          }
+        mode: '0644'

@@ -1,0 +1,26 @@
+---
+# The pre_tasks repository preflight is intentionally tagged `always` so even
+# partial runs (such as `--tags access` or `--tags ssh`) validate Proxmox VE 8
+# / Debian 12 and remove unauthorized Enterprise APT repositories before
+# admin_access invokes apt.
+- name: Harden and Prepare Bare-Metal Proxmox Hosts
+  hosts: proxmox_hosts
+  become: true
+  pre_tasks:
+    - name: Ensure Proxmox APT repositories are configured before package installs
+      ansible.builtin.include_role:
+        name: proxmox_host
+        tasks_from: repos.yml
+        apply:
+          tags:
+            - always
+      tags:
+        - always
+  roles:
+    - role: proxmox_host
+      tags:
+        - proxmox
+    - role: admin_access
+      tags:
+        - access
+        - ssh

@@ -1,0 +1,29 @@
+---
+# Laptop power management (drop-in under /etc/systemd/logind.conf.d/)
+proxmox_host_ignore_lid_switch: true
+proxmox_host_logind_dropin_path: /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
+
+# Proxmox VE 8.x (Debian 12 / Bookworm) version guard & APT repositories
+proxmox_host_debian_major_version: "12"
+proxmox_host_debian_codename: bookworm
+proxmox_host_pve_major_version: "8"
+proxmox_host_pveversion_path: /usr/bin/pveversion
+proxmox_host_configure_no_subscription_repos: true
+proxmox_host_refresh_apt_cache_on_repo_change: true
+proxmox_host_apt_refresh_marker_path: /var/cache/apt/proxmox_host_refresh_pending
+proxmox_host_ceph_release: ceph-squid
+proxmox_host_run_apt_upgrade: true
+proxmox_host_packages:
+  - sudo
+  - git
+
+# Subscription nag removal script & APT Post-Invoke hook
+proxmox_host_remove_subscription_nag: true
+proxmox_host_nag_script_path: /usr/local/bin/pve-remove-nag.sh
+proxmox_host_nag_apt_hook_path: /etc/apt/apt.conf.d/no-nag-script
+proxmox_host_web_js_path: /usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
+
+# LXC appliance template sync (requires Proxmox VE pveam binary on host)
+proxmox_host_manage_lxc_templates: true
+proxmox_host_lxc_template_pattern: debian-12-standard
+proxmox_host_lxc_template_storage: local

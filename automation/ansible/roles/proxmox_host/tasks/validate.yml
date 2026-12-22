@@ -1,0 +1,39 @@
+---
+- name: Assert target OS is supported Debian release for Proxmox VE
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Debian'
+      - (ansible_facts['distribution_major_version'] | string) == (proxmox_host_debian_major_version | string)
+      - ansible_facts['distribution_release'] == proxmox_host_debian_codename
+    fail_msg: >-
+      proxmox_host requires Debian {{ proxmox_host_debian_major_version }} ({{ proxmox_host_debian_codename }});
+      got {{ ansible_facts['distribution'] | default('unknown') }}
+      {{ ansible_facts['distribution_major_version'] | default('unknown') }}
+      ({{ ansible_facts['distribution_release'] | default('unknown') }}).
+
+- name: Check whether pveversion binary is present
+  ansible.builtin.stat:
+    path: "{{ proxmox_host_pveversion_path }}"
+  register: proxmox_host_pveversion_bin
+
+- name: Assert Proxmox VE tooling is installed before modifying host repositories
+  ansible.builtin.assert:
+    that:
+      - proxmox_host_pveversion_bin.stat.exists
+      - proxmox_host_pveversion_bin.stat.executable
+    fail_msg: >-
+      {{ proxmox_host_pveversion_path }} not found or not executable;
+      refusing to apply Proxmox VE {{ proxmox_host_pve_major_version }}.x repositories to a non-Proxmox host.
+
+- name: Read installed Proxmox VE version
+  ansible.builtin.command: "{{ proxmox_host_pveversion_path }}"
+  register: proxmox_host_pveversion_output
+  changed_when: false
+
+- name: Assert target host is running supported Proxmox VE major version
+  ansible.builtin.assert:
+    that:
+      - (proxmox_host_pveversion_output.stdout | trim) is regex('^pve-manager/' ~ (proxmox_host_pve_major_version | string) ~ '\\.')
+    fail_msg: >-
+      proxmox_host requires Proxmox VE {{ proxmox_host_pve_major_version }}.x;
+      got '{{ proxmox_host_pveversion_output.stdout | trim }}'.
