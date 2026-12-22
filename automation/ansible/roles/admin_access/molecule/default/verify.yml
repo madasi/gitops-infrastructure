@@ -1,7 +1,6 @@
 ---
 - name: Verify admin_access role state
   hosts: all
-  become: true
   vars:
     expected_user: ansible
     expected_key: >-
