@@ -1,0 +1,138 @@
+---
+- name: Prepare synthetic Technitium Zones & Records HTTP API fixture
+  hosts: dns_servers
+  tasks:
+    - name: Deploy lightweight mock Technitium Zones/Records HTTP API daemon
+      ansible.builtin.copy:
+        dest: /usr/local/bin/mock-technitium-dns-records.py
+        mode: '0755'
+        content: |
+          #!/usr/bin/env python3
+          import json
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          from urllib.parse import parse_qs
+
+          VALID_TOKEN = "molecule-records-token-67890"
+          ZONES = {}
+
+          class Handler(BaseHTTPRequestHandler):
+              def log_message(self, format, *args):
+                  return
+
+              def _send_json(self, code, payload):
+                  body = json.dumps(payload).encode("utf-8")
+                  self.send_response(code)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              def do_POST(self):
+                  length = int(self.headers.get("Content-Length", "0"))
+                  raw = self.rfile.read(length).decode("utf-8")
+                  params = {k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+                  auth = self.headers.get("Authorization", "")
+                  bearer = auth[7:] if auth.startswith("Bearer ") else ""
+                  token = params.get("token", "") or bearer
+                  if token != VALID_TOKEN:
+                      self._send_json(200, {"status": "invalid-token", "errorMessage": "Invalid token"})
+                      return
+
+                  if self.path == "/api/zones/list":
+                      zones = [{"name": name, "type": data["type"]} for name, data in sorted(ZONES.items())]
+                      self._send_json(200, {"status": "ok", "response": {"zones": zones}})
+                      return
+
+                  if self.path == "/api/zones/create":
+                      zone = params.get("zone", "").strip().lower()
+                      ztype = params.get("type", "Primary").strip()
+                      if not zone:
+                          self._send_json(200, {"status": "error", "errorMessage": "Missing zone"})
+                          return
+                      if zone in ZONES:
+                          self._send_json(200, {"status": "error", "errorMessage": "Zone already exists"})
+                          return
+                      ZONES[zone] = {
+                          "type": ztype,
+                          "records": [
+                              {"name": zone, "type": "SOA", "ttl": 3600, "disabled": False, "rData": {}},
+                          ],
+                      }
+                      self._send_json(200, {"status": "ok", "response": {"domain": zone}})
+                      return
+
+                  if self.path == "/api/zones/records/get":
+                      zone = params.get("zone", "").strip().lower()
+                      if zone not in ZONES:
+                          self._send_json(200, {"status": "error", "errorMessage": "No such zone"})
+                          return
+                      self._send_json(
+                          200,
+                          {
+                              "status": "ok",
+                              "response": {
+                                  "zone": {"name": zone, "type": ZONES[zone]["type"]},
+                                  "records": list(ZONES[zone]["records"]),
+                              },
+                          },
+                      )
+                      return
+
+                  if self.path == "/api/zones/records/add":
+                      zone = params.get("zone", "").strip().lower()
+                      domain = params.get("domain", "").strip().lower()
+                      rtype = params.get("type", "").strip().upper()
+                      ip = params.get("ipAddress", "").strip()
+                      overwrite = params.get("overwrite", "false").strip().lower() == "true"
+                      ttl = int(params.get("ttl", "3600"))
+                      if zone not in ZONES:
+                          self._send_json(200, {"status": "error", "errorMessage": "No such zone"})
+                          return
+                      recs = ZONES[zone]["records"]
+                      if overwrite:
+                          recs[:] = [r for r in recs if not (r["name"].lower() == domain and r["type"] == rtype)]
+                      recs.append(
+                          {
+                              "name": domain,
+                              "type": rtype,
+                              "ttl": ttl,
+                              "disabled": False,
+                              "rData": {"ipAddress": ip},
+                          }
+                      )
+                      self._send_json(200, {"status": "ok"})
+                      return
+
+                  self._send_json(404, {"status": "error", "errorMessage": "unknown endpoint"})
+
+          if __name__ == "__main__":
+              HTTPServer(("127.0.0.1", 5380), Handler).serve_forever()
+
+    - name: Install synthetic systemd service for mock Technitium Zones/Records API
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/mock-technitium-records.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Synthetic Technitium DNS Records API for Molecule tests
+          After=network.target
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/bin/python3 /usr/local/bin/mock-technitium-dns-records.py
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Start synthetic mock Technitium Zones/Records API service
+      ansible.builtin.systemd_service:
+        name: mock-technitium-records
+        state: started
+        daemon_reload: true
+
+    - name: Wait for mock Technitium API port 5380
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 5380
+        timeout: 15

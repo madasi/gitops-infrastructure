@@ -1,0 +1,24 @@
+---
+# Technitium HTTP API connection settings
+dns_records_api_scheme: http
+dns_records_api_host: "{{ ansible_host | default('127.0.0.1') }}"
+dns_records_api_port: 5380
+dns_records_api_base_url: "{{ dns_records_api_scheme }}://{{ dns_records_api_host }}:{{ dns_records_api_port }}/api"
+dns_records_api_validate_certs: true
+dns_records_api_timeout: 15
+dns_records_api_token: "{{ technitium_api_token | default('') }}"
+
+# Authoritative internal DNS zone (ADR 0013)
+dns_records_zone: inside.madasi.com
+dns_records_zone_type: Primary
+dns_records_default_ttl: 3600
+
+# Record sources: Ansible inventory IPv4 hosts + optional explicit extra A records.
+# Additive and update-in-place only (existing unmanaged records are preserved).
+dns_records_include_inventory_hosts: true
+dns_records_extra_a_records: []
+# Example extra record format:
+# dns_records_extra_a_records:
+#   - domain: k8s-vip.inside.madasi.com
+#     ip: 192.168.1.60
+#     ttl: 300

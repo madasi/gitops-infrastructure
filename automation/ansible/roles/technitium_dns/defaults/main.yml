@@ -1,0 +1,29 @@
+---
+# Technitium DNS server installation & service lifecycle
+technitium_dns_install_enabled: true
+technitium_dns_installer_url: https://download.technitium.com/dns/install.sh
+# Required when performing a fresh install (when dns.service does not yet exist).
+# Existing hosts with dns.service already installed skip downloading install.sh.
+technitium_dns_installer_sha256: ""
+technitium_dns_installer_dest: /usr/local/src/technitium-install.sh
+technitium_dns_service_name: dns
+technitium_dns_service_unit_path: /etc/systemd/system/dns.service
+technitium_dns_install_packages:
+  - curl
+  - ca-certificates
+
+# Technitium HTTP API settings convergence (upstream forwarders)
+technitium_dns_configure_settings: true
+technitium_dns_api_scheme: http
+technitium_dns_api_host: "{{ ansible_host | default('127.0.0.1') }}"
+technitium_dns_api_port: 5380
+technitium_dns_api_base_url: "{{ technitium_dns_api_scheme }}://{{ technitium_dns_api_host }}:{{ technitium_dns_api_port }}/api"
+technitium_dns_api_validate_certs: true
+technitium_dns_api_timeout: 15
+technitium_dns_api_token: "{{ technitium_api_token | default('') }}"
+
+# Global upstream forwarders (Cloudflare & Google)
+technitium_dns_forwarders:
+  - 1.1.1.1
+  - 8.8.8.8
+technitium_dns_forwarder_protocol: Udp

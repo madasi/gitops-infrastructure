@@ -12,6 +12,8 @@ ansible-playbook playbooks/baseline-access.yaml --syntax-check
 ansible-playbook playbooks/baseline-access.yaml --limit dns-primary --tags access
 ansible-playbook playbooks/harden-proxmox.yaml --limit pve-acer
 ansible-playbook playbooks/harden-proxmox.yaml --limit pve-dell01 --tags proxmox
+ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
+ansible-playbook playbooks/configure-dns.yaml
 ```
 
 > **Note (`harden-proxmox.yaml` always-on repo preflight):** `playbooks/harden-proxmox.yaml` runs a `proxmox_host` repository preflight in `pre_tasks` tagged `always`. Even when you narrow a run with `--tags access` or `--tags ssh`, it validates Debian 12 / Proxmox VE 8 and removes Proxmox Enterprise APT repositories first (configuring No-Subscription repos without running `apt upgrade`) so `admin_access` will not fail on `apt update` on fresh Proxmox hosts.
@@ -38,5 +40,11 @@ cd automation/ansible/roles/admin_access
 molecule test
 
 cd ../proxmox_host
+molecule test
+
+cd ../technitium_dns
+molecule test
+
+cd ../dns_records
 molecule test
 ```

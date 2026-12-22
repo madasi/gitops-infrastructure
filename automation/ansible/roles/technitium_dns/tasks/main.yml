@@ -1,0 +1,167 @@
+---
+- name: Assert target OS family is Debian for Technitium DNS
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+    fail_msg: "technitium_dns only supports Debian-family hosts; got {{ ansible_facts['os_family'] }}."
+  tags:
+    - install
+    - config
+
+- name: Check whether Technitium DNS systemd unit is already installed
+  ansible.builtin.stat:
+    path: "{{ technitium_dns_service_unit_path }}"
+  register: technitium_dns_service_unit
+  tags:
+    - install
+
+- name: Require verified SHA-256 checksum before downloading Technitium installer
+  ansible.builtin.assert:
+    that:
+      - (technitium_dns_installer_sha256 | trim | length) > 0
+      - (technitium_dns_installer_sha256 | trim) is regex('^[0-9a-fA-F]{64}$')
+    fail_msg: >-
+      {{ technitium_dns_service_unit_path }} is missing and technitium_dns_installer_sha256 is not a valid
+      64-character SHA-256 digest. Inspect {{ technitium_dns_installer_url }}, compute its SHA-256 checksum,
+      and pass -e technitium_dns_installer_sha256=<sha256> to perform a verified fresh install.
+  when:
+    - technitium_dns_install_enabled | bool
+    - not technitium_dns_service_unit.stat.exists
+  tags:
+    - install
+
+- name: Ensure installer prerequisite packages are installed
+  ansible.builtin.apt:
+    name: "{{ technitium_dns_install_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when:
+    - technitium_dns_install_enabled | bool
+    - not technitium_dns_service_unit.stat.exists
+    - (technitium_dns_install_packages | length) > 0
+  tags:
+    - install
+
+- name: Download, execute, and clean up checksum-verified Technitium installer
+  when:
+    - technitium_dns_install_enabled | bool
+    - not technitium_dns_service_unit.stat.exists
+  tags:
+    - install
+  block:
+    - name: Download checksum-verified Technitium installation script
+      ansible.builtin.get_url:
+        url: "{{ technitium_dns_installer_url }}"
+        dest: "{{ technitium_dns_installer_dest }}"
+        checksum: "sha256:{{ technitium_dns_installer_sha256 | trim }}"
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Execute verified Technitium installation script
+      ansible.builtin.command: "{{ technitium_dns_installer_dest }}"
+      args:
+        creates: "{{ technitium_dns_service_unit_path }}"
+  always:
+    - name: Remove temporary Technitium installation script after install attempt
+      ansible.builtin.file:
+        path: "{{ technitium_dns_installer_dest }}"
+        state: absent
+      changed_when: false
+
+- name: Ensure Technitium DNS service is enabled and running
+  ansible.builtin.systemd_service:
+    name: "{{ technitium_dns_service_name }}"
+    enabled: true
+    state: started
+  tags:
+    - install
+
+- name: Assert Technitium API token is provided before configuring server settings
+  ansible.builtin.assert:
+    that:
+      - (technitium_dns_api_token | trim | length) > 0
+    fail_msg: >-
+      technitium_dns_api_token is empty. Run with --tags install on initial bootstrap,
+      mint a least-privilege API token in Technitium, encrypt it into secrets.sops.yaml,
+      and re-run without --tags install to converge settings.
+  no_log: true
+  when: technitium_dns_configure_settings | bool
+  tags:
+    - config
+
+- name: Wait for Technitium HTTP API port to accept connections
+  ansible.builtin.wait_for:
+    host: "{{ technitium_dns_api_host }}"
+    port: "{{ technitium_dns_api_port }}"
+    timeout: "{{ technitium_dns_api_timeout }}"
+  when: technitium_dns_configure_settings | bool
+  tags:
+    - config
+
+- name: Query current Technitium global settings via API
+  ansible.builtin.uri:
+    url: "{{ technitium_dns_api_base_url }}/settings/get"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ technitium_dns_api_token }}"
+    body_format: form-urlencoded
+    body:
+      token: "{{ technitium_dns_api_token }}"
+    validate_certs: "{{ technitium_dns_api_validate_certs }}"
+    timeout: "{{ technitium_dns_api_timeout }}"
+    status_code: 200
+    return_content: true
+  register: technitium_dns_current_settings
+  changed_when: false
+  failed_when: (technitium_dns_current_settings.json.status | default('')) != 'ok'
+  no_log: true
+  when: technitium_dns_configure_settings | bool
+  tags:
+    - config
+
+- name: Determine whether upstream forwarder settings need convergence
+  ansible.builtin.set_fact:
+    technitium_dns_forwarders_drifted: >-
+      {{
+        ((technitium_dns_current_settings.json.response.forwarders | default([], true)) | map('string') | list)
+        != (technitium_dns_forwarders | map('string') | list)
+        or (
+          (technitium_dns_forwarders | length) > 0
+          and (
+            (
+              technitium_dns_current_settings.json.response.forwarderProtocol
+              | default(technitium_dns_current_settings.json.response.forwardersProtocol | default('', true), true)
+            ) | lower
+          ) != (technitium_dns_forwarder_protocol | lower)
+        )
+      }}
+  when: technitium_dns_configure_settings | bool
+  tags:
+    - config
+
+- name: Configure Technitium upstream forwarders via API when drifted
+  ansible.builtin.uri:
+    url: "{{ technitium_dns_api_base_url }}/settings/set"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ technitium_dns_api_token }}"
+    body_format: form-urlencoded
+    body:
+      token: "{{ technitium_dns_api_token }}"
+      forwarders: "{{ technitium_dns_forwarders | join(',') }}"
+      forwarderProtocol: "{{ technitium_dns_forwarder_protocol }}"
+    validate_certs: "{{ technitium_dns_api_validate_certs }}"
+    timeout: "{{ technitium_dns_api_timeout }}"
+    status_code: 200
+    return_content: true
+  register: technitium_dns_forwarders_update
+  changed_when: true
+  failed_when: (technitium_dns_forwarders_update.json.status | default('')) != 'ok'
+  no_log: true
+  when:
+    - technitium_dns_configure_settings | bool
+    - technitium_dns_forwarders_drifted | default(false) | bool
+  tags:
+    - config

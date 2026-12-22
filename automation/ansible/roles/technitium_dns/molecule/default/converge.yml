@@ -1,0 +1,12 @@
+---
+- name: Converge technitium_dns role
+  hosts: all
+  vars:
+    technitium_dns_api_host: 127.0.0.1
+    technitium_dns_api_token: molecule-test-token-12345
+    technitium_dns_forwarders:
+      - 1.1.1.1
+      - 8.8.8.8
+    technitium_dns_forwarder_protocol: Udp
+  roles:
+    - role: technitium_dns

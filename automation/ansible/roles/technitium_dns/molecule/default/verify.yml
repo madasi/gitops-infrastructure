@@ -1,0 +1,105 @@
+---
+- name: Verify technitium_dns role state and security guards
+  hosts: all
+  tasks:
+    - name: Query mock Technitium settings endpoint after converge and idempotence
+      ansible.builtin.uri:
+        url: http://127.0.0.1:5380/api/settings/get
+        method: POST
+        headers:
+          Authorization: "Bearer molecule-test-token-12345"
+        body_format: form-urlencoded
+        body:
+          token: molecule-test-token-12345
+        status_code: 200
+        return_content: true
+      register: technitium_dns_verify_settings
+      changed_when: false
+
+    - name: Assert Cloudflare and Google upstream forwarders converged cleanly
+      ansible.builtin.assert:
+        that:
+          - technitium_dns_verify_settings.json.status == 'ok'
+          - technitium_dns_verify_settings.json.response.forwarders == ['1.1.1.1', '8.8.8.8']
+          - technitium_dns_verify_settings.json.response.forwarderProtocol == 'Udp'
+
+    - name: Verify fresh install refuses to run without a valid SHA-256 checksum
+      block:
+        - name: Invoke technitium_dns with missing unit path and empty checksum
+          ansible.builtin.include_role:
+            name: technitium_dns
+          vars:
+            technitium_dns_service_unit_path: /tmp/nonexistent-dns.service
+            technitium_dns_installer_sha256: ""
+            technitium_dns_configure_settings: false
+
+        - name: Record unexpected pass for missing checksum negative test
+          ansible.builtin.set_fact:
+            technitium_dns_verify_missing_sha_blocked: false
+      rescue:
+        - name: Record expected failure for missing checksum negative test
+          ansible.builtin.set_fact:
+            technitium_dns_verify_missing_sha_blocked: true
+
+    - name: Assert missing SHA-256 guard blocked unverified installer download
+      ansible.builtin.assert:
+        that:
+          - technitium_dns_verify_missing_sha_blocked | default(false)
+
+    - name: Fetch synthetic installer script from mock server to compute expected SHA-256
+      ansible.builtin.uri:
+        url: http://127.0.0.1:5380/mock-install.sh
+        return_content: true
+      register: technitium_dns_verify_mock_installer
+      changed_when: false
+
+    - name: Verify checksum-gated fresh install path executes cleanly and cleans up temp script
+      ansible.builtin.include_role:
+        name: technitium_dns
+      vars:
+        technitium_dns_installer_url: http://127.0.0.1:5380/mock-install.sh
+        technitium_dns_installer_sha256: "{{ technitium_dns_verify_mock_installer.content | hash('sha256') }}"
+        technitium_dns_service_unit_path: /tmp/mock-technitium-unit
+        technitium_dns_install_packages: []
+        technitium_dns_configure_settings: false
+
+    - name: Check synthetic installer output and temp installer cleanup
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /tmp/mock-technitium-unit
+        - /usr/local/src/technitium-install.sh
+      register: technitium_dns_verify_install_files
+
+    - name: Assert verified installer ran and temporary installer script was removed
+      ansible.builtin.assert:
+        that:
+          - technitium_dns_verify_install_files.results[0].stat.exists
+          - not technitium_dns_verify_install_files.results[1].stat.exists
+
+    - name: Verify invalid API token fails closed
+      block:
+        - name: Invoke technitium_dns with invalid API token
+          ansible.builtin.include_role:
+            name: technitium_dns
+          vars:
+            technitium_dns_api_host: 127.0.0.1
+            technitium_dns_api_token: wrong-token
+
+        - name: Record unexpected pass for invalid API token negative test
+          ansible.builtin.set_fact:
+            technitium_dns_verify_bad_token_blocked: false
+      rescue:
+        - name: Record expected failure for invalid API token negative test
+          ansible.builtin.set_fact:
+            technitium_dns_verify_bad_token_blocked: true
+
+    - name: Assert invalid API token was rejected
+      ansible.builtin.assert:
+        that:
+          - technitium_dns_verify_bad_token_blocked | default(false)
+
+    - name: Clean up synthetic installer test artifact
+      ansible.builtin.file:
+        path: /tmp/mock-technitium-unit
+        state: absent
