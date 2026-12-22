@@ -63,9 +63,33 @@
         or (proxmox_host_ceph_nosub_repo.changed | default(false))
       }}
 
-- name: Refresh APT cache after Proxmox repository definitions changed
+- name: Mark APT cache refresh as pending after repository definitions changed
+  ansible.builtin.copy:
+    dest: "{{ proxmox_host_apt_refresh_marker_path }}"
+    content: "pending\n"
+    owner: root
+    group: root
+    mode: '0644'
+  changed_when: false
+  when: proxmox_host_apt_repos_changed | default(false) | bool
+
+- name: Check whether an APT cache refresh is pending from this or a prior interrupted run
+  ansible.builtin.stat:
+    path: "{{ proxmox_host_apt_refresh_marker_path }}"
+  register: proxmox_host_apt_refresh_marker
+
+- name: Refresh APT cache when repository definitions changed or a prior refresh did not complete
   ansible.builtin.apt:
     update_cache: true
   when:
     - proxmox_host_refresh_apt_cache_on_repo_change | bool
-    - proxmox_host_apt_repos_changed | default(false) | bool
+    - (proxmox_host_apt_repos_changed | default(false) | bool) or (proxmox_host_apt_refresh_marker.stat.exists | default(false))
+
+- name: Clear pending APT cache refresh marker after successful cache update
+  ansible.builtin.file:
+    path: "{{ proxmox_host_apt_refresh_marker_path }}"
+    state: absent
+  changed_when: false
+  when:
+    - proxmox_host_refresh_apt_cache_on_repo_change | bool
+    - proxmox_host_apt_refresh_marker.stat.exists | default(false)

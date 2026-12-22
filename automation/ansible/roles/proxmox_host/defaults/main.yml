@@ -10,6 +10,7 @@ proxmox_host_pve_major_version: "8"
 proxmox_host_pveversion_path: /usr/bin/pveversion
 proxmox_host_configure_no_subscription_repos: true
 proxmox_host_refresh_apt_cache_on_repo_change: true
+proxmox_host_apt_refresh_marker_path: /var/cache/apt/proxmox_host_refresh_pending
 proxmox_host_ceph_release: ceph-squid
 proxmox_host_run_apt_upgrade: true
 proxmox_host_packages:

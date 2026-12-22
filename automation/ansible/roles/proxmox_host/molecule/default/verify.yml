@@ -302,6 +302,46 @@
           - not proxmox_host_verify_tagged_state.results[1].stat.exists
           - proxmox_host_verify_tagged_state.results[2].stat.exists
 
+    - name: Check pending APT refresh marker still exists when cache refresh has not succeeded yet
+      ansible.builtin.stat:
+        path: /var/cache/apt/proxmox_host_refresh_pending
+      register: proxmox_host_verify_marker_before_recovery
+
+    - name: Assert pending APT refresh marker persisted across runs without successful refresh
+      ansible.builtin.assert:
+        that:
+          - proxmox_host_verify_marker_before_recovery.stat.exists
+
+    - name: Temporarily remove unsigned Proxmox repo files so live APT refresh recovery test uses Debian repos
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/pve-no-subscription.list
+        - /etc/apt/sources.list.d/ceph.list
+
+    - name: Reset play-local repo change fact to simulate a follow-up run with unchanged sources
+      ansible.builtin.set_fact:
+        proxmox_host_apt_repos_changed: false
+
+    - name: Run repo preflight recovery with refresh enabled and unchanged sources
+      ansible.builtin.include_role:
+        name: proxmox_host
+        tasks_from: repos.yml
+      vars:
+        proxmox_host_configure_no_subscription_repos: false
+        proxmox_host_refresh_apt_cache_on_repo_change: true
+
+    - name: Check pending APT refresh marker after successful recovery refresh
+      ansible.builtin.stat:
+        path: /var/cache/apt/proxmox_host_refresh_pending
+      register: proxmox_host_verify_marker_after_recovery
+
+    - name: Assert recovery refresh succeeded and cleared pending marker
+      ansible.builtin.assert:
+        that:
+          - not proxmox_host_verify_marker_after_recovery.stat.exists
+
     - name: Clean up temporary negative-test fixtures
       ansible.builtin.file:
         path: "{{ item }}"
