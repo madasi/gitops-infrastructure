@@ -1,7 +1,43 @@
 ---
-- name: Prepare synthetic Proxmox enterprise repo and web UI fixtures
+- name: Prepare synthetic Proxmox VE 8 host, enterprise repo, and web UI fixtures
   hosts: all
   tasks:
+    - name: Seed synthetic Proxmox VE 8 pveversion binary for version-guard tests
+      ansible.builtin.copy:
+        dest: /usr/bin/pveversion
+        content: |
+          #!/bin/sh
+          printf '%s\n' 'pve-manager/8.3.1/molecule (running kernel: 6.8.12-4-pve)'
+        mode: '0755'
+
+    - name: Seed synthetic pveproxy systemd unit to verify restart behavior
+      ansible.builtin.copy:
+        dest: /lib/systemd/system/pveproxy.service
+        content: |
+          [Unit]
+          Description=Synthetic pveproxy service for Molecule tests
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/sh -c 'echo restarted >> /run/pveproxy-restarts.log'
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: '0644'
+
+    - name: Start synthetic pveproxy service and reload systemd daemon
+      ansible.builtin.systemd_service:
+        name: pveproxy
+        state: started
+        daemon_reload: true
+
+    - name: Reset synthetic pveproxy restart counter before converge
+      ansible.builtin.copy:
+        dest: /run/pveproxy-restarts.log
+        content: ""
+        mode: '0644'
+
     - name: Seed stale Proxmox Enterprise repository files for cleanup test
       ansible.builtin.copy:
         dest: "{{ item }}"

@@ -1,9 +1,42 @@
 ---
-- name: Assert target OS family is Debian (Proxmox VE 8.x)
+- name: Assert target OS is supported Debian release for Proxmox VE
   ansible.builtin.assert:
     that:
-      - ansible_facts['os_family'] == 'Debian'
-    fail_msg: "proxmox_host only supports Debian-based Proxmox VE hosts; got {{ ansible_facts['os_family'] }}."
+      - ansible_facts['distribution'] == 'Debian'
+      - (ansible_facts['distribution_major_version'] | string) == (proxmox_host_debian_major_version | string)
+      - ansible_facts['distribution_release'] == proxmox_host_debian_codename
+    fail_msg: >-
+      proxmox_host requires Debian {{ proxmox_host_debian_major_version }} ({{ proxmox_host_debian_codename }});
+      got {{ ansible_facts['distribution'] | default('unknown') }}
+      {{ ansible_facts['distribution_major_version'] | default('unknown') }}
+      ({{ ansible_facts['distribution_release'] | default('unknown') }}).
+
+- name: Check whether pveversion binary is present
+  ansible.builtin.stat:
+    path: "{{ proxmox_host_pveversion_path }}"
+  register: proxmox_host_pveversion_bin
+
+- name: Assert Proxmox VE tooling is installed before modifying host repositories
+  ansible.builtin.assert:
+    that:
+      - proxmox_host_pveversion_bin.stat.exists
+      - proxmox_host_pveversion_bin.stat.executable
+    fail_msg: >-
+      {{ proxmox_host_pveversion_path }} not found or not executable;
+      refusing to apply Proxmox VE {{ proxmox_host_pve_major_version }}.x repositories to a non-Proxmox host.
+
+- name: Read installed Proxmox VE version
+  ansible.builtin.command: "{{ proxmox_host_pveversion_path }}"
+  register: proxmox_host_pveversion_output
+  changed_when: false
+
+- name: Assert target host is running supported Proxmox VE major version
+  ansible.builtin.assert:
+    that:
+      - (proxmox_host_pveversion_output.stdout | trim) is regex('^pve-manager/' ~ (proxmox_host_pve_major_version | string) ~ '\\.')
+    fail_msg: >-
+      proxmox_host requires Proxmox VE {{ proxmox_host_pve_major_version }}.x;
+      got '{{ proxmox_host_pveversion_output.stdout | trim }}'.
 
 - name: Ensure systemd logind.conf.d drop-in directory exists
   ansible.builtin.file:
@@ -83,6 +116,25 @@
         or (proxmox_host_ceph_nosub_repo.changed | default(false))
       }}
 
+- name: Deploy persistent Proxmox subscription nag removal script
+  ansible.builtin.template:
+    src: pve-remove-nag.sh.j2
+    dest: "{{ proxmox_host_nag_script_path }}"
+    owner: root
+    group: root
+    mode: '0755'
+  when: proxmox_host_remove_subscription_nag | bool
+
+- name: Configure APT Post-Invoke hook for subscription nag removal
+  ansible.builtin.copy:
+    dest: "{{ proxmox_host_nag_apt_hook_path }}"
+    content: |
+      DPkg::Post-Invoke { "{{ proxmox_host_nag_script_path }} --restart-pveproxy"; };
+    owner: root
+    group: root
+    mode: '0644'
+  when: proxmox_host_remove_subscription_nag | bool
+
 - name: Update APT cache and upgrade system packages
   ansible.builtin.apt:
     update_cache: true
@@ -97,25 +149,6 @@
     update_cache: true
     cache_valid_time: "{{ 0 if ((proxmox_host_apt_repos_changed | bool) and not (proxmox_host_run_apt_upgrade | bool)) else 3600 }}"
   when: (proxmox_host_packages | length) > 0
-
-- name: Deploy persistent Proxmox subscription nag removal script
-  ansible.builtin.template:
-    src: pve-remove-nag.sh.j2
-    dest: "{{ proxmox_host_nag_script_path }}"
-    owner: root
-    group: root
-    mode: '0755'
-  when: proxmox_host_remove_subscription_nag | bool
-
-- name: Configure APT Post-Invoke hook for subscription nag removal
-  ansible.builtin.copy:
-    dest: "{{ proxmox_host_nag_apt_hook_path }}"
-    content: |
-      DPkg::Post-Invoke { "{{ proxmox_host_nag_script_path }}"; };
-    owner: root
-    group: root
-    mode: '0644'
-  when: proxmox_host_remove_subscription_nag | bool
 
 - name: Run subscription nag removal script idempotently
   ansible.builtin.command: "{{ proxmox_host_nag_script_path }}"

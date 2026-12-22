@@ -1,4 +1,11 @@
 ---
+# Order matters on fresh Proxmox VE 8.x hosts: proxmox_host removes the
+# unauthorized Proxmox Enterprise APT repositories before admin_access runs
+# apt to ensure sudo and openssh-server are installed.
+#
+# Prerequisite for partial runs: do not run `--tags access` (or `--tags ssh`)
+# on a brand-new Proxmox host until the full playbook or `--tags proxmox` has
+# already cleaned up the Enterprise APT repositories.
 - name: Harden and Prepare Bare-Metal Proxmox Hosts
   hosts: proxmox_hosts
   become: true

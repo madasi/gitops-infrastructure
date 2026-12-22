@@ -3,8 +3,11 @@
 proxmox_host_ignore_lid_switch: true
 proxmox_host_logind_dropin_path: /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
 
-# Proxmox VE 8.x (Debian Bookworm) APT repositories
+# Proxmox VE 8.x (Debian 12 / Bookworm) version guard & APT repositories
+proxmox_host_debian_major_version: "12"
 proxmox_host_debian_codename: bookworm
+proxmox_host_pve_major_version: "8"
+proxmox_host_pveversion_path: /usr/bin/pveversion
 proxmox_host_configure_no_subscription_repos: true
 proxmox_host_ceph_release: ceph-squid
 proxmox_host_run_apt_upgrade: true

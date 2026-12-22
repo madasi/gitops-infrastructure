@@ -68,10 +68,10 @@
         src: /etc/apt/apt.conf.d/no-nag-script
       register: proxmox_host_verify_apt_hook
 
-    - name: Assert APT Post-Invoke hook invokes nag removal script
+    - name: Assert APT Post-Invoke hook invokes nag removal script with pveproxy restart flag
       ansible.builtin.assert:
         that:
-          - "'/usr/local/bin/pve-remove-nag.sh' in (proxmox_host_verify_apt_hook.content | b64decode)"
+          - "'/usr/local/bin/pve-remove-nag.sh --restart-pveproxy' in (proxmox_host_verify_apt_hook.content | b64decode)"
 
     - name: Read patched synthetic proxmoxlib.js fixture
       ansible.builtin.slurp:
@@ -84,6 +84,16 @@
           - "'NoMoreNagging' in (proxmox_host_verify_proxmoxlib.content | b64decode)"
           - "'!== ' not in (proxmox_host_verify_proxmoxlib.content | b64decode)"
 
+    - name: Read synthetic pveproxy restart log after converge and idempotence
+      ansible.builtin.slurp:
+        src: /run/pveproxy-restarts.log
+      register: proxmox_host_verify_restart_log_initial
+
+    - name: Assert converge restarted pveproxy once and idempotence did not restart it again
+      ansible.builtin.assert:
+        that:
+          - ((proxmox_host_verify_restart_log_initial.content | b64decode).splitlines() | length) == 1
+
     - name: Re-run nag removal script directly to confirm idempotent output
       ansible.builtin.command: /usr/local/bin/pve-remove-nag.sh
       register: proxmox_host_verify_nag_rerun
@@ -93,3 +103,137 @@
       ansible.builtin.assert:
         that:
           - (proxmox_host_verify_nag_rerun.stdout | trim) == 'already-patched'
+
+    - name: Simulate APT upgrade restoring unpatched proxmoxlib.js
+      ansible.builtin.copy:
+        dest: /usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
+        content: |
+          if (res.data.status.toLowerCase() !== 'active') {
+            Ext.Msg.show({ title: gettext('No valid subscription') });
+          }
+        mode: '0644'
+
+    - name: Simulate APT Post-Invoke hook running nag removal with restart flag
+      ansible.builtin.command: /usr/local/bin/pve-remove-nag.sh --restart-pveproxy
+      register: proxmox_host_verify_apt_hook_run
+      changed_when: false
+
+    - name: Read synthetic pveproxy restart log after simulated APT Post-Invoke patch
+      ansible.builtin.slurp:
+        src: /run/pveproxy-restarts.log
+      register: proxmox_host_verify_restart_log_after_apt
+
+    - name: Assert APT Post-Invoke patch restarted pveproxy
+      ansible.builtin.assert:
+        that:
+          - (proxmox_host_verify_apt_hook_run.stdout | trim) == 'patched'
+          - ((proxmox_host_verify_restart_log_after_apt.content | b64decode).splitlines() | length) == 2
+
+    - name: Re-run APT Post-Invoke command on already-patched file to confirm no extra restart
+      ansible.builtin.command: /usr/local/bin/pve-remove-nag.sh --restart-pveproxy
+      register: proxmox_host_verify_apt_hook_rerun
+      changed_when: false
+
+    - name: Read synthetic pveproxy restart log after idempotent APT Post-Invoke check
+      ansible.builtin.slurp:
+        src: /run/pveproxy-restarts.log
+      register: proxmox_host_verify_restart_log_final
+
+    - name: Assert already-patched APT Post-Invoke check does not restart pveproxy
+      ansible.builtin.assert:
+        that:
+          - (proxmox_host_verify_apt_hook_rerun.stdout | trim) == 'already-patched'
+          - ((proxmox_host_verify_restart_log_final.content | b64decode).splitlines() | length) == 2
+
+    - name: Seed sentinel Enterprise repository file for negative version-guard tests
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/pve-enterprise.list
+        content: "sentinel\n"
+        mode: '0644'
+
+    - name: Seed synthetic Proxmox VE 7 pveversion binary for negative test
+      ansible.builtin.copy:
+        dest: /usr/local/bin/fake-pveversion-7
+        content: |
+          #!/bin/sh
+          printf '%s\n' 'pve-manager/7.4-1/molecule (running kernel: 5.15.107-2-pve)'
+        mode: '0755'
+
+    - name: Verify role rejects unsupported Proxmox VE 7.x before touching repositories
+      block:
+        - name: Invoke proxmox_host against synthetic Proxmox VE 7 binary
+          ansible.builtin.include_role:
+            name: proxmox_host
+          vars:
+            proxmox_host_pveversion_path: /usr/local/bin/fake-pveversion-7
+            proxmox_host_run_apt_upgrade: false
+            proxmox_host_packages: []
+            proxmox_host_manage_lxc_templates: false
+
+        - name: Record unexpected pass for Proxmox VE 7 negative test
+          ansible.builtin.set_fact:
+            proxmox_host_verify_neg_pve7_blocked: false
+      rescue:
+        - name: Record expected guard failure for Proxmox VE 7 negative test
+          ansible.builtin.set_fact:
+            proxmox_host_verify_neg_pve7_blocked: true
+
+    - name: Verify role rejects non-Proxmox host missing pveversion before touching repositories
+      block:
+        - name: Invoke proxmox_host with missing pveversion path
+          ansible.builtin.include_role:
+            name: proxmox_host
+          vars:
+            proxmox_host_pveversion_path: /usr/local/bin/missing-pveversion
+            proxmox_host_run_apt_upgrade: false
+            proxmox_host_packages: []
+            proxmox_host_manage_lxc_templates: false
+
+        - name: Record unexpected pass for missing pveversion negative test
+          ansible.builtin.set_fact:
+            proxmox_host_verify_neg_missing_pve_blocked: false
+      rescue:
+        - name: Record expected guard failure for missing pveversion negative test
+          ansible.builtin.set_fact:
+            proxmox_host_verify_neg_missing_pve_blocked: true
+
+    - name: Verify role rejects mismatched Debian release before touching repositories
+      block:
+        - name: Invoke proxmox_host expecting unsupported Debian release
+          ansible.builtin.include_role:
+            name: proxmox_host
+          vars:
+            proxmox_host_debian_major_version: "13"
+            proxmox_host_debian_codename: trixie
+            proxmox_host_run_apt_upgrade: false
+            proxmox_host_packages: []
+            proxmox_host_manage_lxc_templates: false
+
+        - name: Record unexpected pass for mismatched Debian release negative test
+          ansible.builtin.set_fact:
+            proxmox_host_verify_neg_debian_blocked: false
+      rescue:
+        - name: Record expected guard failure for mismatched Debian release negative test
+          ansible.builtin.set_fact:
+            proxmox_host_verify_neg_debian_blocked: true
+
+    - name: Check sentinel Enterprise repository file after negative guard tests
+      ansible.builtin.stat:
+        path: /etc/apt/sources.list.d/pve-enterprise.list
+      register: proxmox_host_verify_sentinel_after_neg
+
+    - name: Assert all unsupported-version checks aborted before modifying repositories
+      ansible.builtin.assert:
+        that:
+          - proxmox_host_verify_neg_pve7_blocked | default(false)
+          - proxmox_host_verify_neg_missing_pve_blocked | default(false)
+          - proxmox_host_verify_neg_debian_blocked | default(false)
+          - proxmox_host_verify_sentinel_after_neg.stat.exists
+
+    - name: Clean up temporary negative-test fixtures
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/pve-enterprise.list
+        - /usr/local/bin/fake-pveversion-7
