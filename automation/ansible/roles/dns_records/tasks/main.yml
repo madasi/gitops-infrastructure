@@ -1,0 +1,263 @@
+---
+- name: Assert Technitium API token and target DNS zone are provided
+  ansible.builtin.assert:
+    that:
+      - (dns_records_api_token | trim | length) > 0
+      - (dns_records_zone | trim | length) > 0
+    fail_msg: "dns_records_api_token and dns_records_zone must be non-empty."
+  no_log: true
+
+- name: Validate explicit extra A record entries before making API calls
+  ansible.builtin.assert:
+    that:
+      - item.domain is defined
+      - (item.domain | trim | length) > 0
+      - >-
+        ('.' not in (item.domain | trim))
+        or ((item.domain | trim | lower) == (dns_records_zone | lower))
+        or ((item.domain | trim | lower).endswith('.' ~ (dns_records_zone | lower)))
+      - item.ip is defined
+      - (item.ip | trim) is regex('^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$')
+    fail_msg: >-
+      Each dns_records_extra_a_records entry must define a valid IPv4 ip and either a bare hostname label
+      or an FQDN within {{ dns_records_zone }}; got {{ item.domain | default('missing') }}.
+  loop: "{{ dns_records_extra_a_records }}"
+  loop_control:
+    label: "{{ item.domain | default('invalid') }}"
+
+- name: List existing authoritative DNS zones via Technitium API
+  ansible.builtin.uri:
+    url: "{{ dns_records_api_base_url }}/zones/list"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ dns_records_api_token }}"
+    body_format: form-urlencoded
+    body:
+      token: "{{ dns_records_api_token }}"
+    validate_certs: "{{ dns_records_api_validate_certs }}"
+    timeout: "{{ dns_records_api_timeout }}"
+    status_code: 200
+    return_content: true
+  register: dns_records_zones_list
+  changed_when: false
+  failed_when: (dns_records_zones_list.json.status | default('')) != 'ok'
+  no_log: true
+
+- name: Determine whether target internal DNS zone already exists
+  ansible.builtin.set_fact:
+    dns_records_zone_exists: >-
+      {{
+        (dns_records_zone | lower)
+        in (
+          dns_records_zones_list.json.response.zones
+          | default([], true)
+          | map(attribute='name')
+          | map('lower')
+          | list
+        )
+      }}
+
+- name: Create authoritative internal DNS zone when missing
+  ansible.builtin.uri:
+    url: "{{ dns_records_api_base_url }}/zones/create"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ dns_records_api_token }}"
+    body_format: form-urlencoded
+    body:
+      token: "{{ dns_records_api_token }}"
+      zone: "{{ dns_records_zone }}"
+      type: "{{ dns_records_zone_type }}"
+    validate_certs: "{{ dns_records_api_validate_certs }}"
+    timeout: "{{ dns_records_api_timeout }}"
+    status_code: 200
+    return_content: true
+  register: dns_records_zone_create
+  changed_when: true
+  failed_when: (dns_records_zone_create.json.status | default('')) != 'ok'
+  no_log: true
+  when: not (dns_records_zone_exists | bool)
+
+- name: Query existing DNS records in target zone via Technitium API
+  ansible.builtin.uri:
+    url: "{{ dns_records_api_base_url }}/zones/records/get"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ dns_records_api_token }}"
+    body_format: form-urlencoded
+    body:
+      token: "{{ dns_records_api_token }}"
+      zone: "{{ dns_records_zone }}"
+      domain: "{{ dns_records_zone }}"
+      listZone: "true"
+    validate_certs: "{{ dns_records_api_validate_certs }}"
+    timeout: "{{ dns_records_api_timeout }}"
+    status_code: 200
+    return_content: true
+  register: dns_records_zone_records
+  changed_when: false
+  failed_when: (dns_records_zone_records.json.status | default('')) != 'ok'
+  no_log: true
+
+- name: Initialize existing active and disabled A record lookup maps
+  ansible.builtin.set_fact:
+    dns_records_existing_a_map: {}
+    dns_records_disabled_a_map: {}
+
+- name: Build existing active A record map by lowercase FQDN
+  ansible.builtin.set_fact:
+    dns_records_existing_a_map: >-
+      {{
+        dns_records_existing_a_map
+        | combine({
+            (item.name | lower): (
+              (dns_records_existing_a_map[item.name | lower] | default([]))
+              + [{'ip': item.rData.ipAddress, 'ttl': (item.ttl | default(dns_records_default_ttl) | int)}]
+            ) | sort(attribute='ip')
+          })
+      }}
+  loop: "{{ dns_records_zone_records.json.response.records | default([], true) }}"
+  loop_control:
+    label: "{{ item.name | default('unknown') }} ({{ item.type | default('unknown') }})"
+  when:
+    - (item.type | default('')) == 'A'
+    - not (item.disabled | default(false) | bool)
+    - item.rData is defined
+    - item.rData.ipAddress is defined
+
+- name: Build disabled A record map by lowercase FQDN to prevent silent deletion
+  ansible.builtin.set_fact:
+    dns_records_disabled_a_map: >-
+      {{
+        dns_records_disabled_a_map
+        | combine({
+            (item.name | lower): (
+              (dns_records_disabled_a_map[item.name | lower] | default([]))
+              + [item.rData.ipAddress]
+            ) | sort
+          })
+      }}
+  loop: "{{ dns_records_zone_records.json.response.records | default([], true) }}"
+  loop_control:
+    label: "{{ item.name | default('unknown') }} (disabled A)"
+  when:
+    - (item.type | default('')) == 'A'
+    - item.disabled | default(false) | bool
+    - item.rData is defined
+    - item.rData.ipAddress is defined
+
+- name: Collect candidate inventory hosts from designated DNS groups
+  ansible.builtin.set_fact:
+    dns_records_candidate_inventory_hosts: >-
+      {{
+        dns_records_inventory_groups
+        | map('extract', groups)
+        | select('defined')
+        | flatten
+        | unique
+        | sort
+      }}
+  when: dns_records_include_inventory_hosts | bool
+
+- name: Initialize desired A record map
+  ansible.builtin.set_fact:
+    dns_records_desired_a_map: {}
+
+- name: Collect IPv4 A records from designated Ansible inventory groups
+  ansible.builtin.set_fact:
+    dns_records_desired_a_map: >-
+      {{
+        dns_records_desired_a_map
+        | combine({
+            ((item | lower) ~ '.' ~ (dns_records_zone | lower)): {
+              'domain': ((item | lower) ~ '.' ~ (dns_records_zone | lower)),
+              'ip': (hostvars[item].ansible_host | trim),
+              'ttl': (hostvars[item].dns_record_ttl | default(dns_records_default_ttl) | int)
+            }
+          })
+      }}
+  loop: "{{ dns_records_candidate_inventory_hosts | default([]) }}"
+  when:
+    - dns_records_include_inventory_hosts | bool
+    - hostvars[item].dns_record_manage | default(true) | bool
+    - hostvars[item].ansible_host is defined
+    - (hostvars[item].ansible_host | trim) is regex('^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$')
+
+- name: Merge explicit extra A records into desired record map
+  ansible.builtin.set_fact:
+    dns_records_desired_a_map: >-
+      {{
+        dns_records_desired_a_map
+        | combine({
+            (
+              (item.domain | trim | lower)
+              if (
+                (item.domain | trim | lower) == (dns_records_zone | lower)
+                or (item.domain | trim | lower).endswith('.' ~ (dns_records_zone | lower))
+              )
+              else ((item.domain | trim | lower) ~ '.' ~ (dns_records_zone | lower))
+            ): {
+              'domain': (
+                (item.domain | trim | lower)
+                if (
+                  (item.domain | trim | lower) == (dns_records_zone | lower)
+                  or (item.domain | trim | lower).endswith('.' ~ (dns_records_zone | lower))
+                )
+                else ((item.domain | trim | lower) ~ '.' ~ (dns_records_zone | lower))
+              ),
+              'ip': (item.ip | trim),
+              'ttl': (item.ttl | default(dns_records_default_ttl) | int)
+            }
+          })
+      }}
+  loop: "{{ dns_records_extra_a_records }}"
+  loop_control:
+    label: "{{ item.domain }}"
+
+- name: Assert no managed domain has disabled A records before overwriting RRset
+  ansible.builtin.assert:
+    that:
+      - (dns_records_disabled_a_map[item.key] | default([]) | length) == 0
+    fail_msg: >-
+      Refusing to overwrite A record set for {{ item.value.domain }} because disabled A record(s)
+      exist ({{ dns_records_disabled_a_map[item.key] | default([]) | join(', ') }}).
+      Remove or re-enable them in Technitium, or pass -e dns_records_overwrite_disabled=true to replace them.
+  loop: "{{ dns_records_desired_a_map | dict2items }}"
+  loop_control:
+    label: "{{ item.value.domain }}"
+  when:
+    - not (dns_records_overwrite_disabled | bool)
+    - >-
+      (dns_records_existing_a_map[item.key] | default([]))
+      != [{'ip': item.value.ip, 'ttl': (item.value.ttl | int)}]
+
+- name: Converge missing or drifted A records in target DNS zone
+  ansible.builtin.uri:
+    url: "{{ dns_records_api_base_url }}/zones/records/add"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ dns_records_api_token }}"
+    body_format: form-urlencoded
+    body:
+      token: "{{ dns_records_api_token }}"
+      zone: "{{ dns_records_zone }}"
+      domain: "{{ item.value.domain }}"
+      type: A
+      ipAddress: "{{ item.value.ip }}"
+      overwrite: "true"
+      ttl: "{{ item.value.ttl }}"
+    validate_certs: "{{ dns_records_api_validate_certs }}"
+    timeout: "{{ dns_records_api_timeout }}"
+    status_code: 200
+    return_content: true
+  register: dns_records_a_converge
+  changed_when: true
+  failed_when: (dns_records_a_converge.json.status | default('')) != 'ok'
+  no_log: true
+  loop: "{{ dns_records_desired_a_map | dict2items }}"
+  loop_control:
+    label: "{{ item.value.domain }} -> {{ item.value.ip }}"
+  when: >-
+    (dns_records_existing_a_map[item.key] | default([]))
+    != [{'ip': item.value.ip, 'ttl': (item.value.ttl | int)}]
+    or ((dns_records_overwrite_disabled | bool) and ((dns_records_disabled_a_map[item.key] | default([]) | length) > 0))

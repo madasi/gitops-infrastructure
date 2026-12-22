@@ -1,0 +1,38 @@
+---
+# Technitium DNS server installation & service lifecycle
+technitium_dns_install_enabled: true
+technitium_dns_installer_url: https://download.technitium.com/dns/install.sh
+# Intentionally empty by default so fresh installs require inspecting the
+# rolling upstream install.sh and supplying its verified SHA-256 digest.
+# Existing hosts with dns.service already installed skip downloading install.sh.
+technitium_dns_installer_sha256: ""
+technitium_dns_installer_dest: /usr/local/src/technitium-install.sh
+technitium_dns_service_name: dns
+technitium_dns_service_unit_path: /etc/systemd/system/dns.service
+technitium_dns_install_packages:
+  - curl
+  - ca-certificates
+
+# Technitium HTTP API settings convergence (upstream forwarders)
+# Secure by default: connects over HTTPS (:53443) with TLS cert verification.
+# For fresh bootstrapping, DR, or pre-TLS hosts, explicitly opt into HTTP (:5380)
+# by passing `-e technitium_api_http_fallback=true` (or setting the per-role var).
+technitium_dns_configure_settings: true
+technitium_dns_api_http_fallback: "{{ technitium_api_http_fallback | default(false) }}"
+technitium_dns_api_scheme: "{{ 'http' if (technitium_dns_api_http_fallback | bool) else 'https' }}"
+# Defaults to inventory ansible_host (IP). When using HTTPS with a DNS-named TLS
+# certificate (e.g., Let's Encrypt for dns-primary.inside.madasi.com), set
+# technitium_dns_api_host (or shared technitium_api_host) to match a DNS SAN on
+# the certificate so validate_certs: true passes hostname verification.
+technitium_dns_api_host: "{{ technitium_api_host | default(ansible_host | default('127.0.0.1')) }}"
+technitium_dns_api_port: "{{ 5380 if (technitium_dns_api_http_fallback | bool) else 53443 }}"
+technitium_dns_api_base_url: "{{ technitium_dns_api_scheme }}://{{ technitium_dns_api_host }}:{{ technitium_dns_api_port }}/api"
+technitium_dns_api_validate_certs: true
+technitium_dns_api_timeout: 15
+technitium_dns_api_token: "{{ technitium_api_token | default('') }}"
+
+# Global upstream forwarders (Cloudflare & Quad9 Unfiltered — Technitium owns local filtering)
+technitium_dns_forwarders:
+  - 1.1.1.1
+  - 9.9.9.10
+technitium_dns_forwarder_protocol: Udp

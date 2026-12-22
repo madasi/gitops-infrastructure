@@ -1,0 +1,378 @@
+---
+- name: Verify dns_records convergence, drift healing, and guards
+  hosts: dns_servers
+  vars:
+    dns_records_verify_token: molecule-records-token-67890
+  tasks:
+    - name: Query mock Technitium stats after HTTPS converge and idempotence
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/test/stats
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_initial_stats
+      changed_when: false
+
+    - name: Assert converge and idempotence used default HTTPS (:53443) with zero HTTP hits
+      ansible.builtin.assert:
+        that:
+          - dns_records_verify_initial_stats.json.response.hits_https > 0
+          - dns_records_verify_initial_stats.json.response.hits_http == 0
+
+    - name: Query mock Technitium records over HTTPS after converge and idempotence
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/get
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: inside.madasi.com
+          listZone: "true"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_initial
+      changed_when: false
+
+    - name: Build initial verified A record lookup
+      ansible.builtin.set_fact:
+        dns_records_verify_initial_map: >-
+          {{
+            dict(
+              dns_records_verify_initial.json.response.records
+              | selectattr('type', 'equalto', 'A')
+              | map(attribute='name')
+              | zip(
+                  dns_records_verify_initial.json.response.records
+                  | selectattr('type', 'equalto', 'A')
+                  | map(attribute='rData.ipAddress')
+                )
+            )
+          }}
+
+    - name: Assert designated group hosts and extra A records converged while opted-out and external-group hosts were excluded
+      ansible.builtin.assert:
+        that:
+          - dns_records_verify_initial_map['pve-dell01.inside.madasi.com'] == '192.168.1.40'
+          - dns_records_verify_initial_map['pve-acer.inside.madasi.com'] == '192.168.1.41'
+          - dns_records_verify_initial_map['dns-primary.inside.madasi.com'] == '192.168.1.53'
+          - dns_records_verify_initial_map['k8s-vip.inside.madasi.com'] == '192.168.1.60'
+          - dns_records_verify_initial_map['gateway.inside.madasi.com'] == '192.168.1.254'
+          - "'optout-host.inside.madasi.com' not in dns_records_verify_initial_map"
+          - "'cloud-bastion.inside.madasi.com' not in dns_records_verify_initial_map"
+
+    - name: Simulate stale IP drift and duplicate A record on pve-dell01.inside.madasi.com
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/add
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: pve-dell01.inside.madasi.com
+          type: A
+          ipAddress: "{{ item.ip }}"
+          overwrite: "{{ item.overwrite }}"
+          ttl: "3600"
+        status_code: 200
+        return_content: true
+      loop:
+        - { ip: "192.168.1.99", overwrite: "true" }
+        - { ip: "192.168.1.98", overwrite: "false" }
+      changed_when: false
+
+    - name: Seed an unrelated manual A record to verify additive non-destructive behavior
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/add
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: manual-host.inside.madasi.com
+          type: A
+          ipAddress: 192.168.1.200
+          overwrite: "true"
+          ttl: "3600"
+        status_code: 200
+        return_content: true
+      changed_when: false
+
+    - name: Re-run dns_records role to heal drifted and duplicated pve-dell01 record
+      ansible.builtin.include_role:
+        name: dns_records
+      vars:
+        dns_records_api_host: 127.0.0.1
+        dns_records_api_token: "{{ dns_records_verify_token }}"
+        dns_records_zone: inside.madasi.com
+        dns_records_extra_a_records:
+          - domain: k8s-vip
+            ip: 192.168.1.60
+            ttl: 300
+          - domain: gateway.inside.madasi.com
+            ip: 192.168.1.254
+
+    - name: Query mock Technitium records after drift healing
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/get
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: inside.madasi.com
+          listZone: "true"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_healed
+      changed_when: false
+
+    - name: Assert drifted pve-dell01 healed to single canonical IP and manual record survived
+      ansible.builtin.assert:
+        that:
+          - >-
+            (
+              dns_records_verify_healed.json.response.records
+              | selectattr('type', 'equalto', 'A')
+              | selectattr('name', 'equalto', 'pve-dell01.inside.madasi.com')
+              | map(attribute='rData.ipAddress')
+              | list
+            ) == ['192.168.1.40']
+          - >-
+            (
+              dns_records_verify_healed.json.response.records
+              | selectattr('type', 'equalto', 'A')
+              | selectattr('name', 'equalto', 'manual-host.inside.madasi.com')
+              | map(attribute='rData.ipAddress')
+              | list
+            ) == ['192.168.1.200']
+
+    - name: Seed a disabled A record alongside already-converged pve-acer.inside.madasi.com
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/add
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: pve-acer.inside.madasi.com
+          type: A
+          ipAddress: 192.168.1.141
+          overwrite: "false"
+          disabled: "true"
+          ttl: "3600"
+        status_code: 200
+        return_content: true
+      changed_when: false
+
+    - name: Verify steady-state run preserves disabled A record when active IP already matches
+      ansible.builtin.include_role:
+        name: dns_records
+      vars:
+        dns_records_api_host: 127.0.0.1
+        dns_records_api_token: "{{ dns_records_verify_token }}"
+        dns_records_zone: inside.madasi.com
+
+    - name: Add stale active IP alongside disabled A record to force an overwrite check
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/add
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: pve-acer.inside.madasi.com
+          type: A
+          ipAddress: 192.168.1.97
+          overwrite: "false"
+          disabled: "false"
+          ttl: "3600"
+        status_code: 200
+        return_content: true
+      changed_when: false
+
+    - name: Verify dns_records fails closed before overwriting a domain with disabled A records
+      block:
+        - name: Invoke dns_records with default disabled-record protection enabled
+          ansible.builtin.include_role:
+            name: dns_records
+          vars:
+            dns_records_api_host: 127.0.0.1
+            dns_records_api_token: "{{ dns_records_verify_token }}"
+            dns_records_zone: inside.madasi.com
+
+        - name: Record unexpected pass for disabled A record protection test
+          ansible.builtin.set_fact:
+            dns_records_verify_disabled_blocked: false
+      rescue:
+        - name: Record expected failure for disabled A record protection test
+          ansible.builtin.set_fact:
+            dns_records_verify_disabled_blocked: true
+
+    - name: Query mock Technitium records to confirm disabled A record survived fail-closed abort
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/get
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: inside.madasi.com
+          listZone: "true"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_disabled_preserved
+      changed_when: false
+
+    - name: Assert disabled A record triggered fail-closed guard and was preserved
+      ansible.builtin.assert:
+        that:
+          - dns_records_verify_disabled_blocked | default(false)
+          - >-
+            (
+              dns_records_verify_disabled_preserved.json.response.records
+              | selectattr('type', 'equalto', 'A')
+              | selectattr('name', 'equalto', 'pve-acer.inside.madasi.com')
+              | selectattr('disabled', 'equalto', true)
+              | map(attribute='rData.ipAddress')
+              | list
+            ) == ['192.168.1.141']
+
+    - name: Verify explicit dns_records_overwrite_disabled override replaces disabled A record cleanly
+      ansible.builtin.include_role:
+        name: dns_records
+      vars:
+        dns_records_api_host: 127.0.0.1
+        dns_records_api_token: "{{ dns_records_verify_token }}"
+        dns_records_zone: inside.madasi.com
+        dns_records_overwrite_disabled: true
+
+    - name: Query mock Technitium records after explicit disabled-record overwrite
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/get
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: inside.madasi.com
+          listZone: "true"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_disabled_replaced
+      changed_when: false
+
+    - name: Assert explicit override cleared disabled A record and left canonical active IP
+      ansible.builtin.assert:
+        that:
+          - >-
+            (
+              dns_records_verify_disabled_replaced.json.response.records
+              | selectattr('type', 'equalto', 'A')
+              | selectattr('name', 'equalto', 'pve-acer.inside.madasi.com')
+              | map(attribute='rData.ipAddress')
+              | list
+            ) == ['192.168.1.41']
+          - >-
+            (
+              dns_records_verify_disabled_replaced.json.response.records
+              | selectattr('type', 'equalto', 'A')
+              | selectattr('name', 'equalto', 'pve-acer.inside.madasi.com')
+              | selectattr('disabled', 'equalto', true)
+              | list
+              | length
+            ) == 0
+
+    - name: Exercise explicit HTTP (:5380) fallback pathway via dns_records_api_http_fallback
+      ansible.builtin.include_role:
+        name: dns_records
+      vars:
+        dns_records_api_host: 127.0.0.1
+        dns_records_api_token: "{{ dns_records_verify_token }}"
+        dns_records_zone: inside.madasi.com
+        dns_records_api_http_fallback: true
+
+    - name: Query mock Technitium stats to confirm HTTP fallback hit port 5380
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/test/stats
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_after_fallback
+      changed_when: false
+
+    - name: Assert explicit HTTP fallback pathway reached port 5380
+      ansible.builtin.assert:
+        that:
+          - dns_records_verify_after_fallback.json.response.hits_http > 0
+
+    - name: Verify foreign domain in dns_records_extra_a_records is rejected
+      block:
+        - name: Invoke dns_records with out-of-zone extra domain
+          ansible.builtin.include_role:
+            name: dns_records
+          vars:
+            dns_records_api_host: 127.0.0.1
+            dns_records_api_token: "{{ dns_records_verify_token }}"
+            dns_records_zone: inside.madasi.com
+            dns_records_extra_a_records:
+              - domain: www.madasi.com
+                ip: 192.168.1.99
+
+        - name: Record unexpected pass for foreign domain negative test
+          ansible.builtin.set_fact:
+            dns_records_verify_foreign_blocked: false
+      rescue:
+        - name: Record expected failure for foreign domain negative test
+          ansible.builtin.set_fact:
+            dns_records_verify_foreign_blocked: true
+
+    - name: Verify invalid API token fails closed
+      block:
+        - name: Invoke dns_records with invalid API token
+          ansible.builtin.include_role:
+            name: dns_records
+          vars:
+            dns_records_api_host: 127.0.0.1
+            dns_records_api_token: wrong-token
+            dns_records_zone: inside.madasi.com
+
+        - name: Record unexpected pass for invalid API token negative test
+          ansible.builtin.set_fact:
+            dns_records_verify_bad_token_blocked: false
+      rescue:
+        - name: Record expected failure for invalid API token negative test
+          ansible.builtin.set_fact:
+            dns_records_verify_bad_token_blocked: true
+
+    - name: Assert both negative guard tests failed closed
+      ansible.builtin.assert:
+        that:
+          - dns_records_verify_foreign_blocked | default(false)
+          - dns_records_verify_bad_token_blocked | default(false)

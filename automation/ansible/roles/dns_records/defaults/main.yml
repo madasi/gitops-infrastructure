@@ -1,0 +1,39 @@
+---
+# Technitium HTTP API connection settings
+# Secure by default: connects over HTTPS (:53443) with TLS cert verification.
+# For fresh bootstrapping, DR, or pre-TLS hosts, explicitly opt into HTTP (:5380)
+# by passing `-e technitium_api_http_fallback=true` (or setting the per-role var).
+dns_records_api_http_fallback: "{{ technitium_api_http_fallback | default(false) }}"
+dns_records_api_scheme: "{{ 'http' if (dns_records_api_http_fallback | bool) else 'https' }}"
+# Defaults to inventory ansible_host (IP). When using HTTPS with a DNS-named TLS
+# certificate (e.g., Let's Encrypt for dns-primary.inside.madasi.com), set
+# dns_records_api_host (or shared technitium_api_host) to match a DNS SAN on
+# the certificate so validate_certs: true passes hostname verification.
+dns_records_api_host: "{{ technitium_api_host | default(ansible_host | default('127.0.0.1')) }}"
+dns_records_api_port: "{{ 5380 if (dns_records_api_http_fallback | bool) else 53443 }}"
+dns_records_api_base_url: "{{ dns_records_api_scheme }}://{{ dns_records_api_host }}:{{ dns_records_api_port }}/api"
+dns_records_api_validate_certs: true
+dns_records_api_timeout: 15
+dns_records_api_token: "{{ technitium_api_token | default('') }}"
+
+# Authoritative internal DNS zone (ADR 0013)
+dns_records_zone: inside.madasi.com
+dns_records_zone_type: Primary
+dns_records_default_ttl: 3600
+
+# Record sources: only IPv4 hosts in designated inventory groups + optional
+# explicit extra A records. Additive and update-in-place only (existing
+# unmanaged records are preserved). Disabled A records sharing a managed domain
+# fail closed unless dns_records_overwrite_disabled is explicitly set to true.
+dns_records_include_inventory_hosts: true
+dns_records_inventory_groups:
+  - proxmox_hosts
+  - lxc_hosts
+  - dns_servers
+dns_records_overwrite_disabled: false
+dns_records_extra_a_records: []
+# Example extra record format:
+# dns_records_extra_a_records:
+#   - domain: k8s-vip.inside.madasi.com
+#     ip: 192.168.1.60
+#     ttl: 300

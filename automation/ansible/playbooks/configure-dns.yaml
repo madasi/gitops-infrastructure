@@ -1,0 +1,27 @@
+---
+# Composes Technitium DNS server lifecycle/settings with internal zone record
+# convergence (inside.madasi.com per ADR 0013).
+#
+# Initial bootstrap on a brand-new DNS LXC (before minting a scoped API token):
+#   ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
+#
+# Day-2 convergence over HTTPS (:53443, default) once technitium_api_token is in
+# inventory/group_vars/all/secrets.sops.yaml (human-managed UI-minted token).
+# If the TLS certificate covers a DNS name rather than the inventory IP, pass
+# technitium_api_host (or per-role technitium_dns_api_host / dns_records_api_host):
+#   ansible-playbook playbooks/configure-dns.yaml -e technitium_api_host=dns-primary.inside.madasi.com
+#
+# Explicit HTTP (:5380) fallback for pre-TLS hosts, fresh bootstrap, or DR:
+#   ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
+- name: Deploy and Configure Technitium DNS Infrastructure
+  hosts: dns_servers
+  become: true
+  roles:
+    - role: technitium_dns
+      tags:
+        - technitium
+        - dns
+    - role: dns_records
+      tags:
+        - dns_records
+        - dns

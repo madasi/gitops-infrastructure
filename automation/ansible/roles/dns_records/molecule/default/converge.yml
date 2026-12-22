@@ -1,0 +1,15 @@
+---
+- name: Converge dns_records role
+  hosts: dns_servers
+  vars:
+    dns_records_api_host: 127.0.0.1
+    dns_records_api_token: molecule-records-token-67890
+    dns_records_zone: inside.madasi.com
+    dns_records_extra_a_records:
+      - domain: k8s-vip
+        ip: 192.168.1.60
+        ttl: 300
+      - domain: gateway.inside.madasi.com
+        ip: 192.168.1.254
+  roles:
+    - role: dns_records

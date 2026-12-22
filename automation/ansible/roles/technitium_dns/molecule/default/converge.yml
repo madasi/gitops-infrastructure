@@ -1,0 +1,8 @@
+---
+- name: Converge technitium_dns role over default HTTPS (:53443)
+  hosts: all
+  vars:
+    technitium_dns_api_host: 127.0.0.1
+    technitium_dns_api_token: molecule-test-token-12345
+  roles:
+    - role: technitium_dns
