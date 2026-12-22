@@ -1,7 +1,6 @@
 ---
 - name: Verify tailscale role installation, sysctl forwarding, convergence, and safety guards
   hosts: all
-  become: true
   tasks:
     - name: Check that official tailscale package binary is installed
       ansible.builtin.stat:
