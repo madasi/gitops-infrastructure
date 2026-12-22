@@ -34,6 +34,8 @@ ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=tr
   ```bash
   ansible-playbook playbooks/configure-dns.yaml -e technitium_api_host=dns-primary.inside.madasi.com
   ```
+  *Prerequisite:* Because API requests execute on the target DNS host itself, that host must already be able to resolve the configured certificate hostname (via its `/etc/resolv.conf` or `/etc/hosts`) before running over HTTPS.
+
   For pre-TLS hosts, fresh bootstrapping, or disaster recovery before certificates exist, explicitly opt into HTTP (`:5380`) with a single flag:
   ```bash
   ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
