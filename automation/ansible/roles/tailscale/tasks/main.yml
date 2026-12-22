@@ -204,11 +204,12 @@
           - "{{ ansible_facts['python']['executable'] | default('python3') }}"
           - -c
           - |
+            import fnmatch
             import json
             import os
             import re
 
-            TARGETS = {"net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding"}
+            TARGETS = ("net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding")
             DIRS = [
                 "/etc/sysctl.d",
                 "/run/sysctl.d",
@@ -216,7 +217,7 @@
                 "/usr/lib/sysctl.d",
                 "/lib/sysctl.d",
             ]
-            LINE_RE = re.compile(r"^\s*-?([A-Za-z0-9_./-]+)\s*=\s*(.*?)\s*$")
+            LINE_RE = re.compile(r"^\s*-?([^\s=]+)\s*=\s*(.*?)\s*$")
 
             seen_dirs = set()
             by_name = {}
@@ -258,11 +259,11 @@
                             m = LINE_RE.match(line)
                             if not m:
                                 continue
-                            key = m.group(1).replace("/", ".")
-                            if key not in TARGETS:
-                                continue
+                            key_pattern = m.group(1).replace("/", ".")
                             val = re.split(r"\s+[#;]", m.group(2), maxsplit=1)[0].strip()
-                            effective[key] = {"value": val, "source": path}
+                            for target in TARGETS:
+                                if fnmatch.fnmatchcase(target, key_pattern):
+                                    effective[target] = {"value": val, "source": path}
                 except OSError:
                     continue
 
