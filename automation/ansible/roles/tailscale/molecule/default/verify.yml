@@ -1,0 +1,596 @@
+---
+- name: Verify tailscale role installation, sysctl forwarding, convergence, and safety guards
+  hosts: all
+  tasks:
+    - name: Check that official tailscale package binary is installed
+      ansible.builtin.stat:
+        path: /usr/bin/tailscale
+      register: tailscale_verify_bin
+
+    - name: Assert official tailscale binary is installed from native repo
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_bin.stat.exists
+          - tailscale_verify_bin.stat.executable
+
+    - name: Check Debian APT keyring and repository configuration
+      when: ansible_facts['os_family'] == 'Debian'
+      block:
+        - name: Stat Tailscale APT keyring and source list
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - /usr/share/keyrings/tailscale-archive-keyring.gpg
+            - /etc/apt/sources.list.d/tailscale.list
+          register: tailscale_verify_apt_files
+
+        - name: Assert Debian Tailscale keyring and repo file exist
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_apt_files.results | map(attribute='stat.exists') | list == [true, true]
+
+    - name: Check RedHat DNF repository configuration
+      when: ansible_facts['os_family'] == 'RedHat'
+      block:
+        - name: Read Tailscale DNF repo file
+          ansible.builtin.slurp:
+            path: /etc/yum.repos.d/tailscale.repo
+          register: tailscale_verify_dnf_repo
+
+        - name: Assert RedHat Tailscale DNF repo enforces GPG verification
+          ansible.builtin.assert:
+            that:
+              - "'gpgcheck = 1' in (tailscale_verify_dnf_repo.content | b64decode) or 'gpgcheck=1' in (tailscale_verify_dnf_repo.content | b64decode)"
+              - "'repo_gpgcheck = 1' in (tailscale_verify_dnf_repo.content | b64decode) or 'repo_gpgcheck=1' in (tailscale_verify_dnf_repo.content | b64decode)"
+
+    - name: Verify IPv4 and IPv6 forwarding sysctl drop-in on subnet router (debian-12)
+      when: (tailscale_advertise_routes | default([])) | length > 0
+      block:
+        - name: Read /etc/sysctl.d/99-tailscale.conf
+          ansible.builtin.slurp:
+            path: /etc/sysctl.d/99-tailscale.conf
+          register: tailscale_verify_sysctl
+
+        - name: Assert both IPv4 and IPv6 forwarding are declared
+          ansible.builtin.assert:
+            that:
+              - >-
+                'net.ipv4.ip_forward=1' in tailscale_verify_sysctl_text
+                or 'net.ipv4.ip_forward = 1' in tailscale_verify_sysctl_text
+              - >-
+                'net.ipv6.conf.all.forwarding=1' in tailscale_verify_sysctl_text
+                or 'net.ipv6.conf.all.forwarding = 1' in tailscale_verify_sysctl_text
+          vars:
+            tailscale_verify_sysctl_text: "{{ tailscale_verify_sysctl.content | b64decode }}"
+
+    - name: Verify forwarding sysctl drop-in is absent on non-router node (rocky-9)
+      when: (tailscale_advertise_routes | default([])) | length == 0
+      block:
+        - name: Stat /etc/sysctl.d/99-tailscale.conf
+          ansible.builtin.stat:
+            path: /etc/sysctl.d/99-tailscale.conf
+          register: tailscale_verify_no_sysctl
+
+        - name: Assert forwarding drop-in does not exist
+          ansible.builtin.assert:
+            that:
+              - not tailscale_verify_no_sysctl.stat.exists
+
+    - name: Read mock tailscale state after converge + idempotence
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-tailscale-state.json
+      register: tailscale_verify_state_raw
+
+    - name: Assert converged state and strict idempotence (single up, zero set)
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_state.BackendState == 'Running'
+          - tailscale_verify_state.RunSSH | bool
+          - not (tailscale_verify_state.CorpDNS | bool)
+          - not (tailscale_verify_state.RouteAll | bool)
+          - tailscale_verify_state.AdvertiseTags == ['tag:server']
+          - tailscale_verify_state.AdvertiseRoutes == (tailscale_advertise_routes | default([]))
+          - tailscale_verify_state.up_calls == 1
+          - tailscale_verify_state.set_calls == 0
+      vars:
+        tailscale_verify_state: "{{ tailscale_verify_state_raw.content | b64decode | from_json }}"
+
+    - name: Introduce runtime preference drift to test day-2 tailscale set without authkey
+      ansible.builtin.copy:
+        dest: /var/tmp/mock-tailscale-state.json
+        mode: '0644'
+        content: >-
+          {{
+            {
+              'BackendState': 'Running',
+              'RunSSH': false,
+              'CorpDNS': true,
+              'RouteAll': true,
+              'AdvertiseRoutes': [],
+              'AdvertiseTags': ['tag:server'],
+              'up_calls': 1,
+              'set_calls': 0,
+            } | to_json
+          }}
+
+    - name: Re-run role with empty authkey and expired date to verify day-2 set + non-fatal warning
+      ansible.builtin.include_role:
+        name: tailscale
+      vars:
+        tailscale_install_enabled: false
+        tailscale_manage_service: false
+        tailscale_binary: /usr/local/bin/mock-tailscale
+        tailscale_authkey: ""
+        tailscale_authkey_expires: "2020-01-01"
+        tailscale_sysctl_apply: false
+
+    - name: Read mock tailscale state after day-2 drift healing
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-tailscale-state.json
+      register: tailscale_verify_healed_raw
+
+    - name: Assert tailscale set healed drift without re-authenticating and computed negative expiry
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_healed.RunSSH | bool
+          - not (tailscale_verify_healed.CorpDNS | bool)
+          - not (tailscale_verify_healed.RouteAll | bool)
+          - tailscale_verify_healed.AdvertiseRoutes == (tailscale_advertise_routes | default([]))
+          - tailscale_verify_healed.up_calls == 1
+          - tailscale_verify_healed.set_calls == 1
+          - (tailscale_authkey_days_remaining | int) < 0
+      vars:
+        tailscale_verify_healed: "{{ tailscale_verify_healed_raw.content | b64decode | from_json }}"
+
+    - name: Verify malformed tailscale_authkey_expires fails fast
+      block:
+        - name: Invoke role with invalid expiry date format
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_configure_node: false
+            tailscale_authkey_expires: "2027/01/01"
+            tailscale_sysctl_apply: false
+
+        - name: Fail if malformed expiry date was accepted
+          ansible.builtin.fail:
+            msg: "tailscale role unexpectedly accepted malformed tailscale_authkey_expires"
+      rescue:
+        - name: Confirm expiry format assertion caught invalid date
+          ansible.builtin.assert:
+            that:
+              - "'YYYY-MM-DD' in (ansible_failed_result.msg | default(''))"
+
+    - name: Verify unauthenticated node fails fast when tailscale_authkey is empty
+      block:
+        - name: Reset mock tailscale state to NeedsLogin
+          ansible.builtin.file:
+            path: /var/tmp/mock-tailscale-state.json
+            state: absent
+
+        - name: Attempt initial authentication without tailscale_authkey
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_sysctl_apply: false
+
+        - name: Fail if unauthenticated join succeeded without authkey
+          ansible.builtin.fail:
+            msg: "tailscale role unexpectedly allowed initial join without tailscale_authkey"
+      rescue:
+        - name: Confirm missing authkey assertion fired cleanly
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Require tailscale_authkey when node is not authenticated'
+
+    - name: Verify connected node with mismatched tags fails closed when authkey is empty
+      block:
+        - name: Seed Running mock state with mismatched tag
+          ansible.builtin.copy:
+            dest: /var/tmp/mock-tailscale-state.json
+            mode: '0644'
+            content: >-
+              {{
+                {
+                  'BackendState': 'Running',
+                  'RunSSH': true,
+                  'CorpDNS': false,
+                  'RouteAll': false,
+                  'AdvertiseRoutes': (tailscale_advertise_routes | default([])),
+                  'AdvertiseTags': ['tag:legacy'],
+                  'up_calls': 1,
+                  'set_calls': 1,
+                } | to_json
+              }}
+
+        - name: Run role without authkey on tag-drifted connected node
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_sysctl_apply: false
+
+        - name: Fail if tag drift was silently ignored without authkey
+          ansible.builtin.fail:
+            msg: "tailscale role unexpectedly ignored tag drift without tailscale_authkey"
+      rescue:
+        - name: Confirm tag-drift authkey assertion fired
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Require tailscale_authkey when connected node tags have drifted'
+
+    - name: Reconcile mismatched tags on connected node when valid authkey is supplied
+      ansible.builtin.include_role:
+        name: tailscale
+      vars:
+        tailscale_install_enabled: false
+        tailscale_manage_service: false
+        tailscale_binary: /usr/local/bin/mock-tailscale
+        tailscale_authkey: tskey-auth-molecule-tag-reconcile
+        tailscale_authkey_expires: ""
+        tailscale_sysctl_apply: false
+
+    - name: Read mock tailscale state after tag reconciliation
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-tailscale-state.json
+      register: tailscale_verify_tags_reconciled_raw
+
+    - name: Assert mismatched tags were reconciled via tailscale up without calling tailscale set
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_tags_reconciled.AdvertiseTags == ['tag:server']
+          - tailscale_verify_tags_reconciled.up_calls == 2
+          - tailscale_verify_tags_reconciled.set_calls == 1
+      vars:
+        tailscale_verify_tags_reconciled: "{{ tailscale_verify_tags_reconciled_raw.content | b64decode | from_json }}"
+
+    - name: Verify clearing all tags on an already-tagged connected node fails closed with guidance
+      block:
+        - name: Attempt to clear tags on tagged connected node
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: tskey-auth-molecule-tag-clear
+            tailscale_authkey_expires: ""
+            tailscale_advertise_tags: []
+            tailscale_sysctl_apply: false
+
+        - name: Fail if clearing tags on tagged node was silently accepted
+          ansible.builtin.fail:
+            msg: "tailscale role unexpectedly accepted clearing tags non-interactively"
+      rescue:
+        - name: Confirm clear-tags fail-closed assertion fired with guidance
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Fail closed when attempting to clear all tags on an already-tagged connected node'
+              - "'force-reauth' in (ansible_failed_result.msg | default(''))"
+
+    - name: Verify demoting subnet router and follow-up opt-in forwarding disable
+      when: inventory_hostname == 'debian-12'
+      block:
+        - name: First demote subnet router with default setting (removes drop-in, leaves live forwarding alone)
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_advertise_routes: []
+            tailscale_sysctl_apply: true
+            tailscale_sysctl_binary: /usr/local/bin/mock-sysctl
+
+        - name: Stat /etc/sysctl.d/99-tailscale.conf after subnet router demotion
+          ansible.builtin.stat:
+            path: /etc/sysctl.d/99-tailscale.conf
+          register: tailscale_verify_demoted_sysctl
+
+        - name: Assert sysctl drop-in was removed
+          ansible.builtin.assert:
+            that:
+              - not tailscale_verify_demoted_sysctl.stat.exists
+
+        - name: Ensure /usr/local/lib/sysctl.d exists for precedence tests
+          ansible.builtin.file:
+            path: /usr/local/lib/sysctl.d
+            state: directory
+            mode: '0755'
+
+        - name: Plant vendor sysctl file enabling both IPv4 and IPv6 forwarding
+          ansible.builtin.copy:
+            dest: /usr/lib/sysctl.d/50-molecule-vendor.conf
+            mode: '0644'
+            content: |
+              net.ipv4.ip_forward = 1
+              net.ipv6.conf.all.forwarding = 1
+
+        - name: Plant vendor sysctl file to be masked via /etc/sysctl.d symlink to /dev/null
+          ansible.builtin.copy:
+            dest: /usr/lib/sysctl.d/60-molecule-masked.conf
+            mode: '0644'
+            content: |
+              net.ipv6.conf.all.forwarding = 1
+
+        - name: Mask 60-molecule-masked.conf via /etc/sysctl.d symlink to /dev/null
+          ansible.builtin.file:
+            src: /dev/null
+            dest: /etc/sysctl.d/60-molecule-masked.conf
+            state: link
+
+        - name: Override vendor IPv6 forwarding back to 0 in higher-sorted /etc/sysctl.d drop-in
+          ansible.builtin.copy:
+            dest: /etc/sysctl.d/99-molecule-override.conf
+            mode: '0644'
+            content: |
+              net.ipv6.conf.all.forwarding = 0
+
+        - name: Plant symlink target enabling IPv4 forwarding under /usr/local/lib/sysctl.d
+          ansible.builtin.copy:
+            dest: /var/tmp/molecule-local-sysctl.conf
+            mode: '0644'
+            content: |
+              net/ipv4/ip_forward = 1
+
+        - name: Symlink /usr/local/lib/sysctl.d/70-molecule-local.conf to external forwarding file
+          ansible.builtin.file:
+            src: /var/tmp/molecule-local-sysctl.conf
+            dest: /usr/local/lib/sysctl.d/70-molecule-local.conf
+            state: link
+
+        - name: Follow-up rerun with explicit tailscale_disable_ip_forwarding_on_remove=true under sysctl.d precedence rules
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_advertise_routes: []
+            tailscale_disable_ip_forwarding_on_remove: true
+            tailscale_sysctl_apply: true
+            tailscale_sysctl_binary: /usr/local/bin/mock-sysctl
+
+        - name: Read mock sysctl state after sysctl.d(5) precedence-aware opt-in disable
+          ansible.builtin.slurp:
+            path: /var/tmp/mock-sysctl-state.json
+          register: tailscale_verify_sysctl_conflict_raw
+
+        - name: Assert symlinked /usr/local/lib conflict preserved IPv4 while overridden/masked vendor IPv6 was disabled
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_sysctl_conflict['net.ipv4.ip_forward'] == '1'
+              - tailscale_verify_sysctl_conflict['net.ipv6.conf.all.forwarding'] == '0'
+              - tailscale_verify_sysctl_conflict.write_calls == 1
+              - tailscale_forwarding_conflicts['net.ipv4.ip_forward'] == ['/usr/local/lib/sysctl.d/70-molecule-local.conf']
+              - (tailscale_forwarding_conflicts['net.ipv6.conf.all.forwarding'] | length) == 0
+          vars:
+            tailscale_verify_sysctl_conflict: "{{ tailscale_verify_sysctl_conflict_raw.content | b64decode | from_json }}"
+
+        - name: Clean up synthetic sysctl.d precedence test files
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /usr/lib/sysctl.d/50-molecule-vendor.conf
+            - /usr/lib/sysctl.d/60-molecule-masked.conf
+            - /etc/sysctl.d/60-molecule-masked.conf
+            - /etc/sysctl.d/99-molecule-override.conf
+            - /usr/local/lib/sysctl.d/70-molecule-local.conf
+            - /var/tmp/molecule-local-sysctl.conf
+
+        - name: Reset mock sysctl state to enabled for glob conflict test
+          ansible.builtin.file:
+            path: /var/tmp/mock-sysctl-state.json
+            state: absent
+
+        - name: Plant glob sysctl drop-in enabling IPv6 forwarding via wildcard pattern
+          ansible.builtin.copy:
+            dest: /etc/sysctl.d/80-molecule-glob.conf
+            mode: '0644'
+            content: |
+              net.ipv6.conf.*.forwarding = 1
+
+        - name: Re-run opt-in disable while IPv6 wildcard glob conflict is present
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_advertise_routes: []
+            tailscale_disable_ip_forwarding_on_remove: true
+            tailscale_sysctl_apply: true
+            tailscale_sysctl_binary: /usr/local/bin/mock-sysctl
+
+        - name: Read mock sysctl state after glob conflict test
+          ansible.builtin.slurp:
+            path: /var/tmp/mock-sysctl-state.json
+          register: tailscale_verify_sysctl_glob_raw
+
+        - name: Assert IPv6 wildcard glob preserved IPv6 forwarding while IPv4 forwarding was disabled
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_sysctl_glob['net.ipv4.ip_forward'] == '0'
+              - tailscale_verify_sysctl_glob['net.ipv6.conf.all.forwarding'] == '1'
+              - tailscale_verify_sysctl_glob.write_calls == 1
+              - tailscale_forwarding_conflicts['net.ipv6.conf.all.forwarding'] == ['/etc/sysctl.d/80-molecule-glob.conf']
+              - (tailscale_forwarding_conflicts['net.ipv4.ip_forward'] | length) == 0
+          vars:
+            tailscale_verify_sysctl_glob: "{{ tailscale_verify_sysctl_glob_raw.content | b64decode | from_json }}"
+
+        - name: Remove synthetic IPv6 wildcard glob drop-in
+          ansible.builtin.file:
+            path: /etc/sysctl.d/80-molecule-glob.conf
+            state: absent
+
+        - name: Reset mock sysctl state to enabled for explicit-over-glob precedence test
+          ansible.builtin.file:
+            path: /var/tmp/mock-sysctl-state.json
+            state: absent
+
+        - name: Plant earlier explicit IPv6 forwarding=1 and later glob forwarding=0
+          ansible.builtin.copy:
+            dest: "{{ item.dest }}"
+            mode: '0644'
+            content: "{{ item.content }}"
+          loop:
+            - dest: /etc/sysctl.d/50-molecule-explicit.conf
+              content: "net.ipv6.conf.all.forwarding = 1\n"
+            - dest: /etc/sysctl.d/99-molecule-glob-zero.conf
+              content: "net.ipv6.conf.*.forwarding = 0\n"
+
+        - name: Re-run opt-in disable to verify explicit assignment beats later glob assignment
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_advertise_routes: []
+            tailscale_disable_ip_forwarding_on_remove: true
+            tailscale_sysctl_apply: true
+            tailscale_sysctl_binary: /usr/local/bin/mock-sysctl
+
+        - name: Read mock sysctl state after explicit-over-glob precedence test
+          ansible.builtin.slurp:
+            path: /var/tmp/mock-sysctl-state.json
+          register: tailscale_verify_sysctl_explicit_over_glob_raw
+
+        - name: Assert earlier explicit IPv6 forwarding=1 took precedence over later glob=0
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_sysctl_explicit_over_glob['net.ipv4.ip_forward'] == '0'
+              - tailscale_verify_sysctl_explicit_over_glob['net.ipv6.conf.all.forwarding'] == '1'
+              - tailscale_verify_sysctl_explicit_over_glob.write_calls == 1
+              - tailscale_forwarding_conflicts['net.ipv6.conf.all.forwarding'] == ['/etc/sysctl.d/50-molecule-explicit.conf']
+          vars:
+            tailscale_verify_sysctl_explicit_over_glob: "{{ tailscale_verify_sysctl_explicit_over_glob_raw.content | b64decode | from_json }}"
+
+        - name: Remove synthetic explicit-over-glob sysctl drop-ins
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/sysctl.d/50-molecule-explicit.conf
+            - /etc/sysctl.d/99-molecule-glob-zero.conf
+
+        - name: Reset mock sysctl state to enabled for explicit exclusion regression test
+          ansible.builtin.file:
+            path: /var/tmp/mock-sysctl-state.json
+            state: absent
+
+        - name: Plant sysctl drop-in explicitly excluding IPv6 forwarding from glob management
+          ansible.builtin.copy:
+            dest: /etc/sysctl.d/85-molecule-exclude.conf
+            mode: '0644'
+            content: |
+              -net.ipv6.conf.all.forwarding
+              net.ipv6.conf.*.forwarding = 0
+
+        - name: Re-run opt-in disable to verify excluded IPv6 key is conservatively preserved
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_advertise_routes: []
+            tailscale_disable_ip_forwarding_on_remove: true
+            tailscale_sysctl_apply: true
+            tailscale_sysctl_binary: /usr/local/bin/mock-sysctl
+
+        - name: Read mock sysctl state after explicit exclusion regression test
+          ansible.builtin.slurp:
+            path: /var/tmp/mock-sysctl-state.json
+          register: tailscale_verify_sysctl_exclude_raw
+
+        - name: Assert explicitly excluded IPv6 forwarding was preserved while IPv4 was disabled
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_sysctl_exclude['net.ipv4.ip_forward'] == '0'
+              - tailscale_verify_sysctl_exclude['net.ipv6.conf.all.forwarding'] == '1'
+              - tailscale_verify_sysctl_exclude.write_calls == 1
+              - tailscale_forwarding_conflicts['net.ipv6.conf.all.forwarding'] == ['/etc/sysctl.d/85-molecule-exclude.conf']
+          vars:
+            tailscale_verify_sysctl_exclude: "{{ tailscale_verify_sysctl_exclude_raw.content | b64decode | from_json }}"
+
+        - name: Remove synthetic explicit exclusion drop-in
+          ansible.builtin.file:
+            path: /etc/sysctl.d/85-molecule-exclude.conf
+            state: absent
+
+        - name: Re-run opt-in disable after glob conflict is removed
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_advertise_routes: []
+            tailscale_disable_ip_forwarding_on_remove: true
+            tailscale_sysctl_apply: true
+            tailscale_sysctl_binary: /usr/local/bin/mock-sysctl
+
+        - name: Read mock sysctl state after unconflicted opt-in disable
+          ansible.builtin.slurp:
+            path: /var/tmp/mock-sysctl-state.json
+          register: tailscale_verify_sysctl_disabled_raw
+
+        - name: Assert live IPv6 forwarding was now disabled cleanly
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_sysctl_disabled['net.ipv4.ip_forward'] == '0'
+              - tailscale_verify_sysctl_disabled['net.ipv6.conf.all.forwarding'] == '0'
+              - tailscale_verify_sysctl_disabled.write_calls == 2
+          vars:
+            tailscale_verify_sysctl_disabled: "{{ tailscale_verify_sysctl_disabled_raw.content | b64decode | from_json }}"
+
+        - name: Verify second opt-in rerun is idempotent (no extra sysctl -w writes when already 0)
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_advertise_routes: []
+            tailscale_disable_ip_forwarding_on_remove: true
+            tailscale_sysctl_apply: true
+            tailscale_sysctl_binary: /usr/local/bin/mock-sysctl
+
+        - name: Read mock sysctl state after idempotent opt-in rerun
+          ansible.builtin.slurp:
+            path: /var/tmp/mock-sysctl-state.json
+          register: tailscale_verify_sysctl_idempotent_raw
+
+        - name: Assert write counter remained 2 on idempotent rerun
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_sysctl_idempotent.write_calls == 2
+          vars:
+            tailscale_verify_sysctl_idempotent: "{{ tailscale_verify_sysctl_idempotent_raw.content | b64decode | from_json }}"

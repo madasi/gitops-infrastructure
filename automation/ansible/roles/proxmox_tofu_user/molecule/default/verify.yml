@@ -1,0 +1,277 @@
+---
+- name: Verify proxmox_tofu_user role, SOPS encryption, legacy downgrade, rotation, and guardrails
+  hosts: proxmox_hosts
+  become: true
+  tasks:
+    - name: Read mock pveum state after converge + idempotence
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-pveum-state.json
+      register: proxmox_tofu_user_verify_state_raw
+
+    - name: Assert least-privilege role, user, privsep=1 token, and dual ACLs converged cleanly
+      ansible.builtin.assert:
+        that:
+          - "'TerraformProvisioner' in proxmox_tofu_user_verify_state.roles"
+          - "'opentofu@pve' in proxmox_tofu_user_verify_state.users"
+          - proxmox_tofu_user_verify_state.users['opentofu@pve'].tokens.provisioner.privsep == 1
+          - proxmox_tofu_user_verify_state.token_seq == 1
+          - >-
+            (
+              proxmox_tofu_user_verify_state.acls
+              | selectattr('type', 'equalto', 'user')
+              | selectattr('ugid', 'equalto', 'opentofu@pve')
+              | selectattr('roleid', 'equalto', 'TerraformProvisioner')
+              | list
+              | length
+            ) == 1
+          - >-
+            (
+              proxmox_tofu_user_verify_state.acls
+              | selectattr('type', 'equalto', 'token')
+              | selectattr('ugid', 'equalto', 'opentofu@pve!provisioner')
+              | selectattr('roleid', 'equalto', 'TerraformProvisioner')
+              | list
+              | length
+            ) == 1
+          - >-
+            (
+              proxmox_tofu_user_verify_state.acls
+              | selectattr('roleid', 'equalto', 'Administrator')
+              | list
+              | length
+            ) == 0
+      vars:
+        proxmox_tofu_user_verify_state: "{{ proxmox_tofu_user_verify_state_raw.content | b64decode | from_json }}"
+
+    - name: Read raw generated.sops.yaml ciphertext on controller
+      ansible.builtin.slurp:
+        path: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+      register: proxmox_tofu_user_verify_sops_raw
+      delegate_to: localhost
+      become: false
+
+    - name: Assert generated.sops.yaml contains only SOPS ciphertext and no plaintext secrets
+      ansible.builtin.assert:
+        that:
+          - "'sops' in proxmox_tofu_user_verify_sops_doc"
+          - "'age' in proxmox_tofu_user_verify_sops_doc.sops"
+          - proxmox_tofu_user_verify_sops_doc.pve_dell01_api_token_id is string
+          - proxmox_tofu_user_verify_sops_doc.pve_dell01_api_token_id.startswith('ENC[')
+          - proxmox_tofu_user_verify_sops_doc.pve_dell01_api_token_secret is string
+          - proxmox_tofu_user_verify_sops_doc.pve_dell01_api_token_secret.startswith('ENC[')
+          - "'mock-pve-secret-v1' not in (proxmox_tofu_user_verify_sops_raw.content | b64decode)"
+      vars:
+        proxmox_tofu_user_verify_sops_doc: "{{ proxmox_tofu_user_verify_sops_raw.content | b64decode | from_yaml }}"
+
+    - name: Decrypt generated.sops.yaml with ephemeral age key to verify minted values
+      community.sops.load_vars:
+        file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        name: proxmox_tofu_user_verify_decrypted_v1
+        age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+      delegate_to: localhost
+      become: false
+      no_log: true
+
+    - name: Assert decrypted generated.sops.yaml matches initial minted token
+      ansible.builtin.assert:
+        that:
+          - proxmox_tofu_user_verify_decrypted_v1.pve_dell01_api_token_id == 'opentofu@pve!provisioner'
+          - proxmox_tofu_user_verify_decrypted_v1.pve_dell01_api_token_secret == 'mock-pve-secret-v1-00000000-1111'
+      no_log: true
+
+    - name: Simulate legacy over-privileged Proxmox host (Administrator ACL, privsep=0, drifted privs)
+      ansible.builtin.copy:
+        dest: /var/tmp/mock-pveum-state.json
+        mode: '0644'
+        content: >-
+          {{
+            {
+              'roles': {
+                'Administrator': {'roleid': 'Administrator', 'privs': 'Permissions.Modify,Sys.PowerMgmt', 'special': 1},
+                'TerraformProvisioner': {'roleid': 'TerraformProvisioner', 'privs': 'VM.Audit', 'special': 0},
+              },
+              'users': {
+                'root@pam': {'userid': 'root@pam', 'enable': 1, 'tokens': {}},
+                'opentofu@pve': {
+                  'userid': 'opentofu@pve',
+                  'enable': 1,
+                  'comment': 'legacy',
+                  'tokens': {
+                    'provisioner': {'privsep': 0, 'value': 'mock-pve-secret-v1-00000000-1111'},
+                  },
+                },
+              },
+              'acls': [
+                {'path': '/', 'type': 'user', 'ugid': 'opentofu@pve', 'roleid': 'Administrator', 'propagate': 1},
+                {'path': '/', 'type': 'token', 'ugid': 'opentofu@pve!provisioner', 'roleid': 'Administrator', 'propagate': 1},
+              ],
+              'token_seq': 1,
+            } | to_json
+          }}
+
+    - name: Re-run role without rotation to verify in-place privsep=1 upgrade and Administrator revocation
+      ansible.builtin.include_role:
+        name: proxmox_tofu_user
+      vars:
+        proxmox_tofu_user_pveum_binary: /usr/local/bin/mock-pveum
+        proxmox_tofu_user_rotate_token: false
+        proxmox_tofu_user_sops_file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        proxmox_tofu_user_sops_config_path: /tmp/molecule-proxmox-tofu-sops/.sops.yaml
+        proxmox_tofu_user_sops_age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+
+    - name: Read mock pveum state after legacy remediation
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-pveum-state.json
+      register: proxmox_tofu_user_verify_remediated_raw
+
+    - name: Assert privsep upgraded in place, Administrator stripped, and secret NOT rotated
+      ansible.builtin.assert:
+        that:
+          - proxmox_tofu_user_verify_remediated.users['opentofu@pve'].tokens.provisioner.privsep == 1
+          - proxmox_tofu_user_verify_remediated.token_seq == 1
+          - "'VM.Allocate' in proxmox_tofu_user_verify_remediated.roles.TerraformProvisioner.privs"
+          - >-
+            (
+              proxmox_tofu_user_verify_remediated.acls
+              | selectattr('roleid', 'equalto', 'Administrator')
+              | list
+              | length
+            ) == 0
+          - >-
+            (
+              proxmox_tofu_user_verify_remediated.acls
+              | selectattr('roleid', 'equalto', 'TerraformProvisioner')
+              | list
+              | length
+            ) == 2
+      vars:
+        proxmox_tofu_user_verify_remediated: "{{ proxmox_tofu_user_verify_remediated_raw.content | b64decode | from_json }}"
+
+    - name: Seed another host entry into generated.sops.yaml to verify rotation preserves sibling hosts
+      community.sops.sops_encrypt:
+        path: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        content_yaml:
+          pve_dell01_api_token_id: opentofu@pve!provisioner
+          pve_dell01_api_token_secret: mock-pve-secret-v1-00000000-1111
+          pve_acer_api_token_id: opentofu@pve!provisioner
+          pve_acer_api_token_secret: sibling-host-secret-must-survive
+        mode: '0644'
+        config_path: /tmp/molecule-proxmox-tofu-sops/.sops.yaml
+        age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+      delegate_to: localhost
+      become: false
+      no_log: true
+
+    - name: Run role with explicit rotation enabled
+      ansible.builtin.include_role:
+        name: proxmox_tofu_user
+      vars:
+        proxmox_tofu_user_pveum_binary: /usr/local/bin/mock-pveum
+        proxmox_tofu_user_rotate_token: true
+        proxmox_tofu_user_sops_file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        proxmox_tofu_user_sops_config_path: /tmp/molecule-proxmox-tofu-sops/.sops.yaml
+        proxmox_tofu_user_sops_age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+
+    - name: Decrypt rotated generated.sops.yaml to verify updated secret and preserved sibling host
+      community.sops.load_vars:
+        file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        name: proxmox_tofu_user_verify_decrypted_v2
+        age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+      delegate_to: localhost
+      become: false
+      no_log: true
+
+    - name: Assert rotation updated pve-dell01 token, re-applied token ACL, and kept pve-acer intact
+      ansible.builtin.assert:
+        that:
+          - proxmox_tofu_user_verify_decrypted_v2.pve_dell01_api_token_id == 'opentofu@pve!provisioner'
+          - proxmox_tofu_user_verify_decrypted_v2.pve_dell01_api_token_secret == 'mock-pve-secret-v2-00000000-1111'
+          - proxmox_tofu_user_verify_decrypted_v2.pve_acer_api_token_secret == 'sibling-host-secret-must-survive'
+      no_log: true
+
+    - name: Read mock pveum state after explicit rotation to verify token ACL was re-granted
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-pveum-state.json
+      register: proxmox_tofu_user_verify_rotated_raw
+
+    - name: Assert token ACL survived rotation
+      ansible.builtin.assert:
+        that:
+          - >-
+            (
+              proxmox_tofu_user_verify_rotated.acls
+              | selectattr('type', 'equalto', 'token')
+              | selectattr('ugid', 'equalto', 'opentofu@pve!provisioner')
+              | selectattr('roleid', 'equalto', 'TerraformProvisioner')
+              | list
+              | length
+            ) == 1
+      vars:
+        proxmox_tofu_user_verify_rotated: "{{ proxmox_tofu_user_verify_rotated_raw.content | b64decode | from_json }}"
+
+    - name: Simulate an interrupted rotation by planting the pending persistence marker
+      ansible.builtin.copy:
+        dest: /var/lib/proxmox-tofu-user-persist-pending
+        content: "pending\n"
+        mode: '0600'
+
+    - name: Run normal steady-state pass (rotate_token=false) to verify automatic interrupted-rotation recovery
+      ansible.builtin.include_role:
+        name: proxmox_tofu_user
+      vars:
+        proxmox_tofu_user_pveum_binary: /usr/local/bin/mock-pveum
+        proxmox_tofu_user_rotate_token: false
+        proxmox_tofu_user_sops_file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        proxmox_tofu_user_sops_config_path: /tmp/molecule-proxmox-tofu-sops/.sops.yaml
+        proxmox_tofu_user_sops_age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+
+    - name: Verify pending persistence marker was cleared and recovered secret was persisted to SOPS
+      ansible.builtin.stat:
+        path: /var/lib/proxmox-tofu-user-persist-pending
+      register: proxmox_tofu_user_verify_marker_cleared
+
+    - name: Decrypt generated.sops.yaml after interrupted-rotation recovery
+      community.sops.load_vars:
+        file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        name: proxmox_tofu_user_verify_decrypted_v3
+        age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+      delegate_to: localhost
+      become: false
+      no_log: true
+
+    - name: Assert interrupted-rotation recovery re-minted v3 token, persisted to SOPS, and cleared marker
+      ansible.builtin.assert:
+        that:
+          - not proxmox_tofu_user_verify_marker_cleared.stat.exists
+          - proxmox_tofu_user_verify_decrypted_v3.pve_dell01_api_token_secret == 'mock-pve-secret-v3-00000000-1111'
+          - proxmox_tofu_user_verify_decrypted_v3.pve_acer_api_token_secret == 'sibling-host-secret-must-survive'
+      no_log: true
+
+    - name: Verify explicitly denied privilege (Permissions.Modify) is rejected fail-fast
+      block:
+        - name: Invoke role with banned Permissions.Modify privilege
+          ansible.builtin.include_role:
+            name: proxmox_tofu_user
+          vars:
+            proxmox_tofu_user_pveum_binary: /usr/local/bin/mock-pveum
+            proxmox_tofu_user_role_privileges:
+              - VM.Audit
+              - Permissions.Modify
+
+        - name: Fail if banned privilege was accepted
+          ansible.builtin.fail:
+            msg: "proxmox_tofu_user unexpectedly allowed Permissions.Modify"
+      rescue:
+        - name: Confirm privilege guardrail assertion fired
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert privilege list is non-empty and valid'
+
+- name: Clean up ephemeral Molecule SOPS fixture directory on controller
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Remove ephemeral Molecule SOPS fixture directory
+      ansible.builtin.file:
+        path: /tmp/molecule-proxmox-tofu-sops
+        state: absent

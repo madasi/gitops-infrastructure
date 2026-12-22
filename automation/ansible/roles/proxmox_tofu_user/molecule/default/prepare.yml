@@ -1,0 +1,227 @@
+---
+- name: Prepare stateful mock pveum CLI and ephemeral controller SOPS/age fixture
+  hosts: all
+  tasks:
+    - name: Deploy stateful mock pveum CLI inside test host
+      ansible.builtin.copy:
+        dest: /usr/local/bin/mock-pveum
+        mode: '0755'
+        content: |
+          #!/usr/bin/env python3
+          import json
+          import os
+          import sys
+
+          STATE_PATH = "/var/tmp/mock-pveum-state.json"
+          DEFAULT_STATE = {
+              "roles": {
+                  "Administrator": {"roleid": "Administrator", "privs": "Permissions.Modify,Sys.PowerMgmt", "special": 1},
+              },
+              "users": {
+                  "root@pam": {"userid": "root@pam", "enable": 1, "tokens": {}},
+              },
+              "acls": [],
+              "token_seq": 0,
+          }
+
+          def load_state():
+              if os.path.exists(STATE_PATH):
+                  with open(STATE_PATH, "r", encoding="utf-8") as fh:
+                      return json.load(fh)
+              return json.loads(json.dumps(DEFAULT_STATE))
+
+          def save_state(state):
+              with open(STATE_PATH, "w", encoding="utf-8") as fh:
+                  json.dump(state, fh, indent=2)
+
+          def get_flag(args, flag, default=None):
+              if flag in args:
+                  idx = args.index(flag)
+                  return args[idx + 1]
+              return default
+
+          def main():
+              args = sys.argv[1:]
+              state = load_state()
+
+              if args[:2] == ["role", "list"]:
+                  print(json.dumps(list(state["roles"].values())))
+                  return
+
+              if args[:2] == ["role", "add"]:
+                  roleid = args[2]
+                  if roleid in state["roles"]:
+                      sys.stderr.write(f"role '{roleid}' already exists\n")
+                      sys.exit(1)
+                  privs = get_flag(args, "-privs", "")
+                  state["roles"][roleid] = {"roleid": roleid, "privs": privs, "special": 0}
+                  save_state(state)
+                  return
+
+              if args[:2] == ["role", "modify"]:
+                  roleid = args[2]
+                  if roleid not in state["roles"]:
+                      sys.stderr.write(f"role '{roleid}' does not exist\n")
+                      sys.exit(1)
+                  privs = get_flag(args, "-privs", "")
+                  state["roles"][roleid]["privs"] = privs
+                  save_state(state)
+                  return
+
+              if args[:2] == ["user", "list"]:
+                  out = [{"userid": u["userid"], "enable": u["enable"], "comment": u.get("comment", "")} for u in state["users"].values()]
+                  print(json.dumps(out))
+                  return
+
+              if args[:2] == ["user", "add"]:
+                  userid = args[2]
+                  if userid in state["users"]:
+                      sys.stderr.write(f"user '{userid}' already exists\n")
+                      sys.exit(1)
+                  comment = get_flag(args, "--comment", "")
+                  state["users"][userid] = {"userid": userid, "enable": 1, "comment": comment, "tokens": {}}
+                  save_state(state)
+                  return
+
+              if args[:3] == ["user", "token", "list"]:
+                  userid = args[3]
+                  if userid not in state["users"]:
+                      sys.stderr.write(f"user '{userid}' does not exist\n")
+                      sys.exit(1)
+                  tokens = [
+                      {"tokenid": tid, "privsep": t["privsep"], "expire": 0}
+                      for tid, t in state["users"][userid]["tokens"].items()
+                  ]
+                  print(json.dumps(tokens))
+                  return
+
+              if args[:3] == ["user", "token", "add"]:
+                  userid, tokenid = args[3], args[4]
+                  if userid not in state["users"]:
+                      sys.stderr.write(f"user '{userid}' does not exist\n")
+                      sys.exit(1)
+                  if tokenid in state["users"][userid]["tokens"]:
+                      sys.stderr.write(f"token '{tokenid}' already exists\n")
+                      sys.exit(1)
+                  privsep = int(get_flag(args, "--privsep", "1"))
+                  state["token_seq"] += 1
+                  secret_value = f"mock-pve-secret-v{state['token_seq']}-00000000-1111"
+                  state["users"][userid]["tokens"][tokenid] = {"privsep": privsep, "value": secret_value}
+                  save_state(state)
+                  print(json.dumps({
+                      "full-tokenid": f"{userid}!{tokenid}",
+                      "info": {"privsep": privsep},
+                      "value": secret_value,
+                  }))
+                  return
+
+              if args[:3] == ["user", "token", "modify"]:
+                  userid, tokenid = args[3], args[4]
+                  if tokenid not in state["users"].get(userid, {}).get("tokens", {}):
+                      sys.stderr.write(f"token '{tokenid}' does not exist\n")
+                      sys.exit(1)
+                  privsep = int(get_flag(args, "--privsep", "1"))
+                  state["users"][userid]["tokens"][tokenid]["privsep"] = privsep
+                  save_state(state)
+                  return
+
+              if args[:3] == ["user", "token", "remove"]:
+                  userid, tokenid = args[3], args[4]
+                  if tokenid not in state["users"].get(userid, {}).get("tokens", {}):
+                      sys.stderr.write(f"token '{tokenid}' does not exist\n")
+                      sys.exit(1)
+                  del state["users"][userid]["tokens"][tokenid]
+                  full_id = f"{userid}!{tokenid}"
+                  state["acls"] = [a for a in state["acls"] if not (a["type"] == "token" and a["ugid"] == full_id)]
+                  save_state(state)
+                  return
+
+              if args[:2] == ["acl", "list"]:
+                  print(json.dumps(state["acls"]))
+                  return
+
+              if args[:2] == ["acl", "modify"]:
+                  path = args[2]
+                  roleid = get_flag(args, "-role")
+                  if "-user" in args:
+                      acl_type, ugid = "user", get_flag(args, "-user")
+                  elif "-token" in args:
+                      acl_type, ugid = "token", get_flag(args, "-token")
+                  else:
+                      sys.stderr.write("acl modify requires -user or -token\n")
+                      sys.exit(1)
+                  entry = {"path": path, "type": acl_type, "ugid": ugid, "roleid": roleid, "propagate": 1}
+                  if entry not in state["acls"]:
+                      state["acls"].append(entry)
+                  save_state(state)
+                  return
+
+              if args[:2] == ["acl", "delete"]:
+                  path = args[2]
+                  roleid = get_flag(args, "-role")
+                  if "-user" in args:
+                      acl_type, ugid = "user", get_flag(args, "-user")
+                  elif "-token" in args:
+                      acl_type, ugid = "token", get_flag(args, "-token")
+                  else:
+                      sys.stderr.write("acl delete requires -user or -token\n")
+                      sys.exit(1)
+                  state["acls"] = [
+                      a for a in state["acls"]
+                      if not (a["path"] == path and a["type"] == acl_type and a["ugid"] == ugid and a["roleid"] == roleid)
+                  ]
+                  save_state(state)
+                  return
+
+              sys.stderr.write(f"unsupported pveum command: {args}\n")
+              sys.exit(2)
+
+          if __name__ == "__main__":
+              main()
+
+    - name: Reset mock pveum state before converge
+      ansible.builtin.file:
+        path: /var/tmp/mock-pveum-state.json
+        state: absent
+
+- name: Prepare ephemeral controller SOPS and age key fixture
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Reset ephemeral Molecule SOPS fixture directory on controller
+      ansible.builtin.file:
+        path: /tmp/molecule-proxmox-tofu-sops
+        state: absent
+
+    - name: Create ephemeral Molecule SOPS fixture directory on controller
+      ansible.builtin.file:
+        path: /tmp/molecule-proxmox-tofu-sops
+        state: directory
+        mode: '0700'
+
+    - name: Generate ephemeral age keypair on controller for SOPS encryption tests
+      ansible.builtin.command:
+        argv:
+          - age-keygen
+          - -o
+          - /tmp/molecule-proxmox-tofu-sops/keys.txt
+      args:
+        creates: /tmp/molecule-proxmox-tofu-sops/keys.txt
+
+    - name: Read ephemeral age public key from generated keyfile
+      ansible.builtin.command:
+        argv:
+          - age-keygen
+          - -y
+          - /tmp/molecule-proxmox-tofu-sops/keys.txt
+      register: proxmox_tofu_user_test_age_pub
+      changed_when: false
+
+    - name: Write ephemeral .sops.yaml creation rules on controller
+      ansible.builtin.copy:
+        dest: /tmp/molecule-proxmox-tofu-sops/.sops.yaml
+        mode: '0644'
+        content: |
+          creation_rules:
+            - path_regex: .*\.sops\.yaml$
+              age: '{{ proxmox_tofu_user_test_age_pub.stdout | trim }}'

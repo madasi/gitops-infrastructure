@@ -1,0 +1,10 @@
+---
+- name: Bootstrap least-privilege Proxmox OpenTofu provisioning user and token
+  hosts: proxmox_hosts
+  strategy: linear
+  become: true
+
+  roles:
+    - role: proxmox_tofu_user
+      tags:
+        - proxmox_tofu_user

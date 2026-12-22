@@ -1,0 +1,36 @@
+---
+# Package installation & service management (official signed OS repos — never curl | bash)
+tailscale_install_enabled: true
+tailscale_manage_service: true
+tailscale_service_name: tailscaled
+tailscale_binary: tailscale
+
+# Node authentication & daemon flag convergence
+tailscale_configure_node: true
+# Populated from group_vars/all/secrets.sops.yaml on initial bootstrap.
+# Not required for day-2 convergence on nodes already in BackendState == "Running".
+tailscale_authkey: ""
+# Optional encrypted expiry date (YYYY-MM-DD) stored alongside tailscale_authkey in
+# secrets.sops.yaml so routine runs warn before the 90-day reusable key expires silently.
+tailscale_authkey_expires: ""
+tailscale_authkey_warn_days: 14
+
+# Desired Tailscale runtime settings
+tailscale_ssh_enabled: true
+tailscale_accept_dns: false
+tailscale_accept_routes: false
+tailscale_advertise_tags:
+  - tag:server
+tailscale_advertise_routes: []
+
+# Subnet router IP forwarding (automatically enabled when tailscale_advertise_routes is non-empty)
+tailscale_enable_ip_forwarding: false
+tailscale_sysctl_file: /etc/sysctl.d/99-tailscale.conf
+tailscale_sysctl_apply: true
+tailscale_sysctl_binary: sysctl
+# When a host stops acting as a Tailscale subnet router, removing /etc/sysctl.d/99-tailscale.conf
+# leaves live kernel forwarding active until reboot by default so co-located services (such as
+# Docker or Kubernetes) are never disrupted. Set true explicitly (either on initial demotion or
+# on a follow-up rerun) only when you know no other service relies on kernel IP forwarding and
+# want live forwarding disabled immediately.
+tailscale_disable_ip_forwarding_on_remove: false

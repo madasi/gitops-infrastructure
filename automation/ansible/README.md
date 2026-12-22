@@ -1,5 +1,9 @@
 # Ansible Automation Usage
 
+## Packaging Standard (Native Repositories First)
+
+All Ansible roles must install software from signed distribution or vendor OS package repositories (`apt` / `dnf`) whenever available (for example, Tailscale's official signed APT/DNF repos). Reject upstream shell installer scripts (`curl | bash` or downloaded `install.sh`) unless no viable native package repository exists (such as Technitium DNS), in which case explicit SHA-256 verification is mandatory before execution.
+
 ## Running Playbooks (Role & SOPS Config Discovery)
 
 `ansible.cfg` lives inside `automation/ansible/` and configures `inventory/inventory.ini`, `roles_path = roles`, and the `community.sops.sops` vars plugin.
@@ -15,6 +19,9 @@ ansible-playbook playbooks/harden-proxmox.yaml --limit pve-dell01 --tags proxmox
 ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
 ansible-playbook playbooks/configure-dns.yaml
 ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
+ansible-playbook playbooks/deploy-tailscale.yaml
+ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml
+ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rotate_token=true
 ```
 
 > **Note (`harden-proxmox.yaml` always-on repo preflight):** `playbooks/harden-proxmox.yaml` runs a `proxmox_host` repository preflight in `pre_tasks` tagged `always`. Even when you narrow a run with `--tags access` or `--tags ssh`, it validates Debian 12 / Proxmox VE 8 and removes Proxmox Enterprise APT repositories first (configuring No-Subscription repos without running `apt upgrade`) so `admin_access` will not fail on `apt update` on fresh Proxmox hosts.
@@ -41,6 +48,18 @@ ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=tr
   ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
   ```
 - **Upstream forwarders:** `technitium_dns` defaults to **Cloudflare (`1.1.1.1`)** and **Quad9 Unfiltered (`9.9.9.10`)** so Technitium remains the single control point for local DNS blocklists (override via `technitium_dns_forwarders` / `technitium_dns_forwarder_protocol`).
+
+### Tailscale Notes (`playbooks/deploy-tailscale.yaml`)
+
+- **Native signed packages only:** `tailscale` installs from Tailscale's official signed APT (Debian 12) and DNF (Rocky Linux 9) repositories—never via `tailscale.com/install.sh`.
+- **Day-2 convergence without an auth key:** Nodes already in `BackendState == "Running"` reconcile `--ssh`, `--accept-dns`, `--accept-routes`, and `--advertise-routes` via `tailscale set` without requiring `tailscale_authkey`. If advertised tags (`tailscale_advertise_tags`) drift to a different non-empty tag set on a connected node, `tailscale set` cannot change tags—the role reconciles via `tailscale up` when `tailscale_authkey` is supplied or fails closed if `tailscale_authkey` is empty. Clearing all tags (`tailscale_advertise_tags: []`) on an already-tagged node fails closed with instructions, as Tailscale requires interactive user re-authentication or Admin Console changes to remove tags from tagged devices.
+- **Subnet routing:** `inventory/host_vars/pve-dell01.yml` declares `tailscale_advertise_routes: ["192.168.1.0/24"]`, which automatically enables both IPv4 and IPv6 forwarding in `/etc/sysctl.d/99-tailscale.conf`. All other hosts keep forwarding disabled by default. When a subnet router is demoted, the role removes `/etc/sysctl.d/99-tailscale.conf` and leaves live kernel forwarding untouched until reboot by default so co-located services (such as Docker or Kubernetes) are not disrupted. Passing `-e tailscale_disable_ip_forwarding_on_remove=true` (on initial demotion or a follow-up rerun) checks remaining persistent sysctl files first, warns and skips any key still enabled by another config file, and resets unconflicted keys directly without a blanket `sysctl --system` reload.
+- **90-day auth key expiry warnings:** Optionally store `tailscale_authkey_expires: "YYYY-MM-DD"` encrypted alongside `tailscale_authkey` in `secrets.sops.yaml`. The role emits a non-fatal warning when the key is within 14 days of expiry (or already expired) so bootstrap/DR key rot is caught during routine runs.
+
+### Proxmox OpenTofu Provisioner Notes (`playbooks/bootstrap-proxmox-tofu.yaml`)
+
+- **Least privilege & `--privsep 1`:** Creates/converges the scoped `TerraformProvisioner` role (see [docs/architecture/access-and-privilege-matrix.md](../../docs/architecture/access-and-privilege-matrix.md) for every granted privilege and explicit exclusion), grants it on `/` to **both** `opentofu@pve` and `opentofu@pve!provisioner`, enforces `--privsep 1`, and actively revokes any legacy `Administrator` ACLs.
+- **Idempotent default, explicit rotation & crash recovery:** Default runs keep existing tokens untouched (`changed=0`) and upgrade legacy `--privsep 0` tokens to `--privsep 1` in place. Pass `-e proxmox_tofu_user_rotate_token=true` to delete and re-mint the token; newly minted credentials are encrypted directly in memory into `inventory/group_vars/all/generated.sops.yaml` via `community.sops.sops_encrypt` (`no_log: true`, never printed to stdout) **immediately after minting and before ACL updates**. A host-local persistence marker (`/var/lib/proxmox-tofu-user-persist-pending`) is written before token mutation and cleared only after SOPS encryption succeeds—if a run is interrupted mid-rotation before SOPS saves the token, the next normal rerun detects the marker and automatically re-mints and persists a clean replacement.
 
 If invoking `ansible-playbook` from the repository root, explicitly pass `ANSIBLE_CONFIG`:
 
@@ -70,5 +89,11 @@ cd ../technitium_dns
 molecule test
 
 cd ../dns_records
+molecule test
+
+cd ../tailscale
+molecule test
+
+cd ../proxmox_tofu_user
 molecule test
 ```

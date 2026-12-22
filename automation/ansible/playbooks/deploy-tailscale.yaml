@@ -1,0 +1,9 @@
+---
+- name: Deploy and configure Tailscale out-of-band management
+  hosts: proxmox_hosts
+  become: true
+
+  roles:
+    - role: tailscale
+      tags:
+        - tailscale
