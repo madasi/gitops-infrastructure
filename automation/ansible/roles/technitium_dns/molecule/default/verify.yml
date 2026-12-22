@@ -1,10 +1,10 @@
 ---
-- name: Verify technitium_dns role state and security guards
+- name: Verify technitium_dns HTTPS default, HTTP fallback, and security guards
   hosts: all
   tasks:
-    - name: Query mock Technitium settings endpoint after converge and idempotence
+    - name: Query mock Technitium settings endpoint over HTTPS after converge and idempotence
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/settings/get
+        url: https://127.0.0.1:53443/api/settings/get
         method: POST
         headers:
           Authorization: "Bearer molecule-test-token-12345"
@@ -16,12 +16,41 @@
       register: technitium_dns_verify_settings
       changed_when: false
 
-    - name: Assert Cloudflare and Google upstream forwarders converged cleanly
+    - name: Assert Cloudflare and Quad9 Unfiltered forwarders converged over HTTPS with zero HTTP hits
       ansible.builtin.assert:
         that:
           - technitium_dns_verify_settings.json.status == 'ok'
-          - technitium_dns_verify_settings.json.response.forwarders == ['1.1.1.1', '8.8.8.8']
+          - technitium_dns_verify_settings.json.response.forwarders == ['1.1.1.1', '9.9.9.10']
           - technitium_dns_verify_settings.json.response.forwarderProtocol == 'Udp'
+          - technitium_dns_verify_settings.json.response.hits_https > 0
+          - technitium_dns_verify_settings.json.response.hits_http == 0
+
+    - name: Exercise explicit HTTP (:5380) fallback pathway via technitium_dns_api_http_fallback
+      ansible.builtin.include_role:
+        name: technitium_dns
+      vars:
+        technitium_dns_api_host: 127.0.0.1
+        technitium_dns_api_token: molecule-test-token-12345
+        technitium_dns_api_http_fallback: true
+
+    - name: Query mock Technitium settings to confirm HTTP fallback hit port 5380
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/settings/get
+        method: POST
+        headers:
+          Authorization: "Bearer molecule-test-token-12345"
+        body_format: form-urlencoded
+        body:
+          token: molecule-test-token-12345
+        status_code: 200
+        return_content: true
+      register: technitium_dns_verify_after_fallback
+      changed_when: false
+
+    - name: Assert HTTP fallback pathway reached port 5380
+      ansible.builtin.assert:
+        that:
+          - technitium_dns_verify_after_fallback.json.response.hits_http > 0
 
     - name: Verify fresh install refuses to run without a valid SHA-256 checksum
       block:
@@ -46,9 +75,9 @@
         that:
           - technitium_dns_verify_missing_sha_blocked | default(false)
 
-    - name: Fetch synthetic installer script from mock server to compute expected SHA-256
+    - name: Fetch synthetic installer script from mock server over HTTPS to compute expected SHA-256
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/mock-install.sh
+        url: https://127.0.0.1:53443/mock-install.sh
         return_content: true
       register: technitium_dns_verify_mock_installer
       changed_when: false
@@ -57,7 +86,7 @@
       ansible.builtin.include_role:
         name: technitium_dns
       vars:
-        technitium_dns_installer_url: http://127.0.0.1:5380/mock-install.sh
+        technitium_dns_installer_url: https://127.0.0.1:53443/mock-install.sh
         technitium_dns_installer_sha256: "{{ technitium_dns_verify_mock_installer.content | hash('sha256') }}"
         technitium_dns_service_unit_path: /tmp/mock-technitium-unit
         technitium_dns_install_packages: []

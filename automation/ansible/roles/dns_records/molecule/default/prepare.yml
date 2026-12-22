@@ -1,113 +1,177 @@
 ---
-- name: Prepare synthetic Technitium Zones & Records HTTP API fixture
+- name: Prepare synthetic Technitium Zones & Records HTTPS (:53443) and HTTP (:5380) mock APIs
   hosts: dns_servers
   tasks:
-    - name: Deploy lightweight mock Technitium Zones/Records HTTP API daemon
+    - name: Ensure openssl and ca-certificates are installed for TLS mock API tests
+      ansible.builtin.apt:
+        name:
+          - openssl
+          - ca-certificates
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Generate self-signed TLS certificate for 127.0.0.1 mock Technitium API
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:2048
+          - -nodes
+          - -keyout
+          - /etc/ssl/private/mock-technitium-records.key
+          - -out
+          - /usr/local/share/ca-certificates/mock-technitium-records.crt
+          - -days
+          - "1"
+          - -subj
+          - /CN=127.0.0.1
+          - -addext
+          - subjectAltName=IP:127.0.0.1,DNS:localhost
+      args:
+        creates: /usr/local/share/ca-certificates/mock-technitium-records.crt
+
+    - name: Restrict permissions on mock Technitium TLS private key
+      ansible.builtin.file:
+        path: /etc/ssl/private/mock-technitium-records.key
+        mode: '0600'
+
+    - name: Trust synthetic mock Technitium certificate in system CA store
+      ansible.builtin.command: /usr/sbin/update-ca-certificates
+      changed_when: false
+
+    - name: Deploy lightweight dual-listener (HTTPS :53443 + HTTP :5380) mock Technitium Zones/Records API
       ansible.builtin.copy:
         dest: /usr/local/bin/mock-technitium-dns-records.py
         mode: '0755'
         content: |
           #!/usr/bin/env python3
           import json
+          import ssl
+          import threading
           from http.server import BaseHTTPRequestHandler, HTTPServer
           from urllib.parse import parse_qs
 
           VALID_TOKEN = "molecule-records-token-67890"
           ZONES = {}
+          STATS = {"hits_https": 0, "hits_http": 0}
 
-          class Handler(BaseHTTPRequestHandler):
-              def log_message(self, format, *args):
-                  return
-
-              def _send_json(self, code, payload):
-                  body = json.dumps(payload).encode("utf-8")
-                  self.send_response(code)
-                  self.send_header("Content-Type", "application/json")
-                  self.send_header("Content-Length", str(len(body)))
-                  self.end_headers()
-                  self.wfile.write(body)
-
-              def do_POST(self):
-                  length = int(self.headers.get("Content-Length", "0"))
-                  raw = self.rfile.read(length).decode("utf-8")
-                  params = {k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()}
-                  auth = self.headers.get("Authorization", "")
-                  bearer = auth[7:] if auth.startswith("Bearer ") else ""
-                  token = params.get("token", "") or bearer
-                  if token != VALID_TOKEN:
-                      self._send_json(200, {"status": "invalid-token", "errorMessage": "Invalid token"})
+          def make_handler(is_tls):
+              class Handler(BaseHTTPRequestHandler):
+                  def log_message(self, format, *args):
                       return
 
-                  if self.path == "/api/zones/list":
-                      zones = [{"name": name, "type": data["type"]} for name, data in sorted(ZONES.items())]
-                      self._send_json(200, {"status": "ok", "response": {"zones": zones}})
-                      return
+                  def _send_json(self, code, payload):
+                      body = json.dumps(payload).encode("utf-8")
+                      self.send_response(code)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
 
-                  if self.path == "/api/zones/create":
-                      zone = params.get("zone", "").strip().lower()
-                      ztype = params.get("type", "Primary").strip()
-                      if not zone:
-                          self._send_json(200, {"status": "error", "errorMessage": "Missing zone"})
+                  def do_POST(self):
+                      length = int(self.headers.get("Content-Length", "0"))
+                      raw = self.rfile.read(length).decode("utf-8")
+                      params = {k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+                      auth = self.headers.get("Authorization", "")
+                      bearer = auth[7:] if auth.startswith("Bearer ") else ""
+                      token = params.get("token", "") or bearer
+                      if token != VALID_TOKEN:
+                          self._send_json(200, {"status": "invalid-token", "errorMessage": "Invalid token"})
                           return
-                      if zone in ZONES:
-                          self._send_json(200, {"status": "error", "errorMessage": "Zone already exists"})
-                          return
-                      ZONES[zone] = {
-                          "type": ztype,
-                          "records": [
-                              {"name": zone, "type": "SOA", "ttl": 3600, "disabled": False, "rData": {}},
-                          ],
-                      }
-                      self._send_json(200, {"status": "ok", "response": {"domain": zone}})
-                      return
 
-                  if self.path == "/api/zones/records/get":
-                      zone = params.get("zone", "").strip().lower()
-                      if zone not in ZONES:
-                          self._send_json(200, {"status": "error", "errorMessage": "No such zone"})
+                      if self.path == "/api/test/stats":
+                          self._send_json(200, {"status": "ok", "response": dict(STATS)})
                           return
-                      self._send_json(
-                          200,
-                          {
-                              "status": "ok",
-                              "response": {
-                                  "zone": {"name": zone, "type": ZONES[zone]["type"]},
-                                  "records": list(ZONES[zone]["records"]),
-                              },
-                          },
-                      )
-                      return
 
-                  if self.path == "/api/zones/records/add":
-                      zone = params.get("zone", "").strip().lower()
-                      domain = params.get("domain", "").strip().lower()
-                      rtype = params.get("type", "").strip().upper()
-                      ip = params.get("ipAddress", "").strip()
-                      overwrite = params.get("overwrite", "false").strip().lower() == "true"
-                      disabled = params.get("disabled", "false").strip().lower() == "true"
-                      ttl = int(params.get("ttl", "3600"))
-                      if zone not in ZONES:
-                          self._send_json(200, {"status": "error", "errorMessage": "No such zone"})
+                      if is_tls:
+                          STATS["hits_https"] += 1
+                      else:
+                          STATS["hits_http"] += 1
+
+                      if self.path == "/api/zones/list":
+                          zones = [{"name": name, "type": data["type"]} for name, data in sorted(ZONES.items())]
+                          self._send_json(200, {"status": "ok", "response": {"zones": zones}})
                           return
-                      recs = ZONES[zone]["records"]
-                      if overwrite:
-                          recs[:] = [r for r in recs if not (r["name"].lower() == domain and r["type"] == rtype)]
-                      recs.append(
-                          {
-                              "name": domain,
-                              "type": rtype,
-                              "ttl": ttl,
-                              "disabled": disabled,
-                              "rData": {"ipAddress": ip},
+
+                      if self.path == "/api/zones/create":
+                          zone = params.get("zone", "").strip().lower()
+                          ztype = params.get("type", "Primary").strip()
+                          if not zone:
+                              self._send_json(200, {"status": "error", "errorMessage": "Missing zone"})
+                              return
+                          if zone in ZONES:
+                              self._send_json(200, {"status": "error", "errorMessage": "Zone already exists"})
+                              return
+                          ZONES[zone] = {
+                              "type": ztype,
+                              "records": [
+                                  {"name": zone, "type": "SOA", "ttl": 3600, "disabled": False, "rData": {}},
+                              ],
                           }
-                      )
-                      self._send_json(200, {"status": "ok"})
-                      return
+                          self._send_json(200, {"status": "ok", "response": {"domain": zone}})
+                          return
 
-                  self._send_json(404, {"status": "error", "errorMessage": "unknown endpoint"})
+                      if self.path == "/api/zones/records/get":
+                          zone = params.get("zone", "").strip().lower()
+                          if zone not in ZONES:
+                              self._send_json(200, {"status": "error", "errorMessage": "No such zone"})
+                              return
+                          self._send_json(
+                              200,
+                              {
+                                  "status": "ok",
+                                  "response": {
+                                      "zone": {"name": zone, "type": ZONES[zone]["type"]},
+                                      "records": list(ZONES[zone]["records"]),
+                                  },
+                              },
+                          )
+                          return
+
+                      if self.path == "/api/zones/records/add":
+                          zone = params.get("zone", "").strip().lower()
+                          domain = params.get("domain", "").strip().lower()
+                          rtype = params.get("type", "").strip().upper()
+                          ip = params.get("ipAddress", "").strip()
+                          overwrite = params.get("overwrite", "false").strip().lower() == "true"
+                          disabled = params.get("disabled", "false").strip().lower() == "true"
+                          ttl = int(params.get("ttl", "3600"))
+                          if zone not in ZONES:
+                              self._send_json(200, {"status": "error", "errorMessage": "No such zone"})
+                              return
+                          recs = ZONES[zone]["records"]
+                          if overwrite:
+                              recs[:] = [r for r in recs if not (r["name"].lower() == domain and r["type"] == rtype)]
+                          recs.append(
+                              {
+                                  "name": domain,
+                                  "type": rtype,
+                                  "ttl": ttl,
+                                  "disabled": disabled,
+                                  "rData": {"ipAddress": ip},
+                              }
+                          )
+                          self._send_json(200, {"status": "ok"})
+                          return
+
+                      self._send_json(404, {"status": "error", "errorMessage": "unknown endpoint"})
+
+              return Handler
 
           if __name__ == "__main__":
-              HTTPServer(("127.0.0.1", 5380), Handler).serve_forever()
+              http_server = HTTPServer(("127.0.0.1", 5380), make_handler(False))
+              https_server = HTTPServer(("127.0.0.1", 53443), make_handler(True))
+              ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+              ctx.load_cert_chain(
+                  certfile="/usr/local/share/ca-certificates/mock-technitium-records.crt",
+                  keyfile="/etc/ssl/private/mock-technitium-records.key",
+              )
+              https_server.socket = ctx.wrap_socket(https_server.socket, server_side=True)
+              threading.Thread(target=http_server.serve_forever, daemon=True).start()
+              https_server.serve_forever()
 
     - name: Install synthetic systemd service for mock Technitium Zones/Records API
       ansible.builtin.copy:
@@ -132,8 +196,11 @@
         state: started
         daemon_reload: true
 
-    - name: Wait for mock Technitium API port 5380
+    - name: Wait for mock Technitium HTTPS (53443) and HTTP (5380) ports
       ansible.builtin.wait_for:
         host: 127.0.0.1
-        port: 5380
+        port: "{{ item }}"
         timeout: 15
+      loop:
+        - 53443
+        - 5380

@@ -4,9 +4,29 @@
   vars:
     dns_records_verify_token: molecule-records-token-67890
   tasks:
-    - name: Query mock Technitium records after converge and idempotence
+    - name: Query mock Technitium stats after HTTPS converge and idempotence
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/zones/records/get
+        url: https://127.0.0.1:53443/api/test/stats
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_initial_stats
+      changed_when: false
+
+    - name: Assert converge and idempotence used default HTTPS (:53443) with zero HTTP hits
+      ansible.builtin.assert:
+        that:
+          - dns_records_verify_initial_stats.json.response.hits_https > 0
+          - dns_records_verify_initial_stats.json.response.hits_http == 0
+
+    - name: Query mock Technitium records over HTTPS after converge and idempotence
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/get
         method: POST
         headers:
           Authorization: "Bearer {{ dns_records_verify_token }}"
@@ -50,7 +70,7 @@
 
     - name: Simulate stale IP drift and duplicate A record on pve-dell01.inside.madasi.com
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/zones/records/add
+        url: https://127.0.0.1:53443/api/zones/records/add
         method: POST
         headers:
           Authorization: "Bearer {{ dns_records_verify_token }}"
@@ -72,7 +92,7 @@
 
     - name: Seed an unrelated manual A record to verify additive non-destructive behavior
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/zones/records/add
+        url: https://127.0.0.1:53443/api/zones/records/add
         method: POST
         headers:
           Authorization: "Bearer {{ dns_records_verify_token }}"
@@ -105,7 +125,7 @@
 
     - name: Query mock Technitium records after drift healing
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/zones/records/get
+        url: https://127.0.0.1:53443/api/zones/records/get
         method: POST
         headers:
           Authorization: "Bearer {{ dns_records_verify_token }}"
@@ -142,7 +162,7 @@
 
     - name: Seed a disabled A record alongside already-converged pve-acer.inside.madasi.com
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/zones/records/add
+        url: https://127.0.0.1:53443/api/zones/records/add
         method: POST
         headers:
           Authorization: "Bearer {{ dns_records_verify_token }}"
@@ -170,7 +190,7 @@
 
     - name: Add stale active IP alongside disabled A record to force an overwrite check
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/zones/records/add
+        url: https://127.0.0.1:53443/api/zones/records/add
         method: POST
         headers:
           Authorization: "Bearer {{ dns_records_verify_token }}"
@@ -208,7 +228,7 @@
 
     - name: Query mock Technitium records to confirm disabled A record survived fail-closed abort
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/zones/records/get
+        url: https://127.0.0.1:53443/api/zones/records/get
         method: POST
         headers:
           Authorization: "Bearer {{ dns_records_verify_token }}"
@@ -248,7 +268,7 @@
 
     - name: Query mock Technitium records after explicit disabled-record overwrite
       ansible.builtin.uri:
-        url: http://127.0.0.1:5380/api/zones/records/get
+        url: https://127.0.0.1:53443/api/zones/records/get
         method: POST
         headers:
           Authorization: "Bearer {{ dns_records_verify_token }}"
@@ -283,6 +303,34 @@
               | list
               | length
             ) == 0
+
+    - name: Exercise explicit HTTP (:5380) fallback pathway via dns_records_api_http_fallback
+      ansible.builtin.include_role:
+        name: dns_records
+      vars:
+        dns_records_api_host: 127.0.0.1
+        dns_records_api_token: "{{ dns_records_verify_token }}"
+        dns_records_zone: inside.madasi.com
+        dns_records_api_http_fallback: true
+
+    - name: Query mock Technitium stats to confirm HTTP fallback hit port 5380
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/test/stats
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_after_fallback
+      changed_when: false
+
+    - name: Assert explicit HTTP fallback pathway reached port 5380
+      ansible.builtin.assert:
+        that:
+          - dns_records_verify_after_fallback.json.response.hits_http > 0
 
     - name: Verify foreign domain in dns_records_extra_a_records is rejected
       block:

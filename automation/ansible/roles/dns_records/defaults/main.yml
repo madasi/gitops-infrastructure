@@ -1,11 +1,12 @@
 ---
 # Technitium HTTP API connection settings
-# Uses internal LAN/Tailscale HTTP (:5380) until internal TLS is provisioned.
-# Planned target: switch defaults to HTTPS once internal certs exist while
-# retaining scheme/port overrides for fresh bootstrap and DR fallback.
-dns_records_api_scheme: http
+# Secure by default: connects over HTTPS (:53443) with TLS cert verification.
+# For fresh bootstrapping, DR, or pre-TLS hosts, explicitly opt into HTTP (:5380)
+# by passing `-e technitium_api_http_fallback=true` (or setting the per-role var).
+dns_records_api_http_fallback: "{{ technitium_api_http_fallback | default(false) }}"
+dns_records_api_scheme: "{{ 'http' if (dns_records_api_http_fallback | bool) else 'https' }}"
 dns_records_api_host: "{{ ansible_host | default('127.0.0.1') }}"
-dns_records_api_port: 5380
+dns_records_api_port: "{{ 5380 if (dns_records_api_http_fallback | bool) else 53443 }}"
 dns_records_api_base_url: "{{ dns_records_api_scheme }}://{{ dns_records_api_host }}:{{ dns_records_api_port }}/api"
 dns_records_api_validate_certs: true
 dns_records_api_timeout: 15

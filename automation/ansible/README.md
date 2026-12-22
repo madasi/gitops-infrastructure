@@ -14,6 +14,7 @@ ansible-playbook playbooks/harden-proxmox.yaml --limit pve-acer
 ansible-playbook playbooks/harden-proxmox.yaml --limit pve-dell01 --tags proxmox
 ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
 ansible-playbook playbooks/configure-dns.yaml
+ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
 ```
 
 > **Note (`harden-proxmox.yaml` always-on repo preflight):** `playbooks/harden-proxmox.yaml` runs a `proxmox_host` repository preflight in `pre_tasks` tagged `always`. Even when you narrow a run with `--tags access` or `--tags ssh`, it validates Debian 12 / Proxmox VE 8 and removes Proxmox Enterprise APT repositories first (configuring No-Subscription repos without running `apt upgrade`) so `admin_access` will not fail on `apt update` on fresh Proxmox hosts.
@@ -29,7 +30,11 @@ ansible-playbook playbooks/configure-dns.yaml
   rm /tmp/technitium-install.sh
   ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
   ```
-- **API transport (HTTP now, HTTPS planned with explicit fallback):** Both `technitium_dns` and `dns_records` currently default to internal LAN/Tailscale HTTP (`:5380`) with tokens sent in POST form bodies and `Authorization: Bearer` headers (never URL query strings) and `no_log: true`. Once internal TLS is deployed for Technitium, the defaults will switch to HTTPS while preserving explicit scheme/port overrides (`-e technitium_dns_api_scheme=http -e technitium_dns_api_port=5380 -e dns_records_api_scheme=http -e dns_records_api_port=5380`) as a documented fallback for fresh bootstrapping and disaster recovery before certificates exist.
+- **API transport (HTTPS by default, explicit HTTP fallback):** Both `technitium_dns` and `dns_records` default to **HTTPS on port `53443`** with `validate_certs: true`, sending tokens in POST form bodies and `Authorization: Bearer` headers (never URL query strings) with `no_log: true`. For pre-TLS hosts, fresh bootstrapping, or disaster recovery before certificates exist, explicitly opt into HTTP (`:5380`) with a single flag:
+  ```bash
+  ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
+  ```
+- **Upstream forwarders:** `technitium_dns` defaults to **Cloudflare (`1.1.1.1`)** and **Quad9 Unfiltered (`9.9.9.10`)** so Technitium remains the single control point for local DNS blocklists (override via `technitium_dns_forwarders` / `technitium_dns_forwarder_protocol`).
 
 If invoking `ansible-playbook` from the repository root, explicitly pass `ANSIBLE_CONFIG`:
 
