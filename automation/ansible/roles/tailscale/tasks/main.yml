@@ -198,7 +198,78 @@
   tags:
     - config
   block:
-    - name: Query live kernel IP forwarding sysctl values
+    - name: Discover remaining persistent sysctl drop-in files
+      ansible.builtin.find:
+        paths:
+          - /etc/sysctl.d
+          - /run/sysctl.d
+          - /usr/lib/sysctl.d
+          - /lib/sysctl.d
+        patterns: '*.conf'
+      register: tailscale_sysctl_dropins
+      failed_when: false
+
+    - name: Check whether /etc/sysctl.conf exists
+      ansible.builtin.stat:
+        path: /etc/sysctl.conf
+      register: tailscale_sysctl_main_conf
+
+    - name: Read remaining persistent sysctl configuration files
+      ansible.builtin.slurp:
+        path: "{{ item }}"
+      loop: >-
+        {{
+          (['/etc/sysctl.conf'] if (tailscale_sysctl_main_conf.stat.exists | default(false)) else [])
+          + (tailscale_sysctl_dropins.files | default([]) | map(attribute='path') | sort | list)
+        }}
+      register: tailscale_sysctl_conf_contents
+
+    - name: Initialize conflicting persistent forwarding file lists
+      ansible.builtin.set_fact:
+        tailscale_ipv4_forwarding_conflicts: []
+        tailscale_ipv6_forwarding_conflicts: []
+
+    - name: Detect persistent sysctl files that still enable IPv4 or IPv6 forwarding
+      ansible.builtin.set_fact:
+        tailscale_ipv4_forwarding_conflicts: >-
+          {{
+            tailscale_ipv4_forwarding_conflicts
+            + (
+              [item.source]
+              if (item.content | b64decode) is search('(?m)^[ \t]*-?net[./]ipv4[./]ip_forward[ \t]*=[ \t]*[1-9][0-9]*([ \t]*([#;].*)?)?$')
+              else []
+            )
+          }}
+        tailscale_ipv6_forwarding_conflicts: >-
+          {{
+            tailscale_ipv6_forwarding_conflicts
+            + (
+              [item.source]
+              if (item.content | b64decode) is search('(?m)^[ \t]*-?net[./]ipv6[./]conf[./]all[./]forwarding[ \t]*=[ \t]*[1-9][0-9]*([ \t]*([#;].*)?)?$')
+              else []
+            )
+          }}
+      loop: "{{ tailscale_sysctl_conf_contents.results | default([]) }}"
+      loop_control:
+        label: "{{ item.source }}"
+
+    - name: Map persistent forwarding conflicts by sysctl key
+      ansible.builtin.set_fact:
+        tailscale_forwarding_conflicts:
+          net.ipv4.ip_forward: "{{ tailscale_ipv4_forwarding_conflicts }}"
+          net.ipv6.conf.all.forwarding: "{{ tailscale_ipv6_forwarding_conflicts }}"
+
+    - name: Warn when another persistent sysctl file still enables forwarding
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: Leaving live {{ item.key }} unchanged because another persistent sysctl
+          configuration still enables it: {{ item.value | join(', ') }}.
+      loop: "{{ tailscale_forwarding_conflicts | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: (item.value | length) > 0
+
+    - name: Query live kernel IP forwarding sysctl values for unconflicted keys
       ansible.builtin.command:
         argv:
           - "{{ tailscale_sysctl_binary }}"
@@ -209,8 +280,9 @@
         - net.ipv6.conf.all.forwarding
       register: tailscale_live_forwarding
       changed_when: false
+      when: (tailscale_forwarding_conflicts[item] | length) == 0
 
-    - name: Reset enabled live kernel IP forwarding sysctls to 0
+    - name: Reset enabled live kernel IP forwarding sysctls to 0 when unowned by other configs
       ansible.builtin.command:
         argv:
           - "{{ tailscale_sysctl_binary }}"
@@ -219,24 +291,10 @@
       loop: "{{ tailscale_live_forwarding.results }}"
       loop_control:
         label: "{{ item.item }}"
-      when: (item.stdout | trim) != '0'
+      when:
+        - not (item.skipped | default(false))
+        - (item.stdout | trim) != '0'
       changed_when: true
-
-    - name: Re-apply remaining system sysctl configs so other services retain declared settings
-      ansible.builtin.command:
-        argv:
-          - "{{ tailscale_sysctl_binary }}"
-          - --system
-      when: >-
-        (
-          tailscale_live_forwarding.results
-          | map(attribute='stdout')
-          | map('trim')
-          | reject('equalto', '0')
-          | list
-          | length
-        ) > 0
-      changed_when: false
 
 - name: Converge Tailscale node authentication and runtime flags
   when: tailscale_configure_node | bool

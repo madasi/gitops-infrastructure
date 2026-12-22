@@ -118,7 +118,7 @@
           DEFAULT_STATE = {
               "net.ipv4.ip_forward": "1",
               "net.ipv6.conf.all.forwarding": "1",
-              "system_reloads": 0,
+              "write_calls": 0,
           }
 
           def load_state():
@@ -140,10 +140,7 @@
               if len(args) == 2 and args[0] == "-w" and "=" in args[1]:
                   key, val = args[1].split("=", 1)
                   state[key] = val
-                  save_state(state)
-                  return
-              if args == ["--system"]:
-                  state["system_reloads"] = state.get("system_reloads", 0) + 1
+                  state["write_calls"] = state.get("write_calls", 0) + 1
                   save_state(state)
                   return
               sys.stderr.write(f"unsupported mock-sysctl args: {args}\n")
