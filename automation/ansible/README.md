@@ -30,7 +30,11 @@ ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=tr
   rm /tmp/technitium-install.sh
   ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
   ```
-- **API transport (HTTPS by default, explicit HTTP fallback):** Both `technitium_dns` and `dns_records` default to **HTTPS on port `53443`** with `validate_certs: true`, sending tokens in POST form bodies and `Authorization: Bearer` headers (never URL query strings) with `no_log: true`. For pre-TLS hosts, fresh bootstrapping, or disaster recovery before certificates exist, explicitly opt into HTTP (`:5380`) with a single flag:
+- **API transport (HTTPS by default, explicit HTTP fallback):** Both `technitium_dns` and `dns_records` default to **HTTPS on port `53443`** with `validate_certs: true`, sending tokens in POST form bodies and `Authorization: Bearer` headers (never URL query strings) with `no_log: true`. Because `technitium_dns_api_host` and `dns_records_api_host` default to the inventory `ansible_host` IP, your TLS certificate must include either that IP as an IP SAN or—more commonly with DNS-01 certificates—its DNS name, in which case set `technitium_dns_api_host` and `dns_records_api_host` (or the shared `technitium_api_host`) to the certificate's DNS name:
+  ```bash
+  ansible-playbook playbooks/configure-dns.yaml -e technitium_api_host=dns-primary.inside.madasi.com
+  ```
+  For pre-TLS hosts, fresh bootstrapping, or disaster recovery before certificates exist, explicitly opt into HTTP (`:5380`) with a single flag:
   ```bash
   ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
   ```

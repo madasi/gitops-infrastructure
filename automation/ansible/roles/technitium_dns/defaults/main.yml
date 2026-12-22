@@ -20,7 +20,11 @@ technitium_dns_install_packages:
 technitium_dns_configure_settings: true
 technitium_dns_api_http_fallback: "{{ technitium_api_http_fallback | default(false) }}"
 technitium_dns_api_scheme: "{{ 'http' if (technitium_dns_api_http_fallback | bool) else 'https' }}"
-technitium_dns_api_host: "{{ ansible_host | default('127.0.0.1') }}"
+# Defaults to inventory ansible_host (IP). When using HTTPS with a DNS-named TLS
+# certificate (e.g., Let's Encrypt for dns-primary.inside.madasi.com), set
+# technitium_dns_api_host (or shared technitium_api_host) to match a DNS SAN on
+# the certificate so validate_certs: true passes hostname verification.
+technitium_dns_api_host: "{{ technitium_api_host | default(ansible_host | default('127.0.0.1')) }}"
 technitium_dns_api_port: "{{ 5380 if (technitium_dns_api_http_fallback | bool) else 53443 }}"
 technitium_dns_api_base_url: "{{ technitium_dns_api_scheme }}://{{ technitium_dns_api_host }}:{{ technitium_dns_api_port }}/api"
 technitium_dns_api_validate_certs: true
