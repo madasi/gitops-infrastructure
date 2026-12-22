@@ -1,14 +1,21 @@
 ---
-# Order matters on fresh Proxmox VE 8.x hosts: proxmox_host removes the
-# unauthorized Proxmox Enterprise APT repositories before admin_access runs
-# apt to ensure sudo and openssh-server are installed.
-#
-# Prerequisite for partial runs: do not run `--tags access` (or `--tags ssh`)
-# on a brand-new Proxmox host until the full playbook or `--tags proxmox` has
-# already cleaned up the Enterprise APT repositories.
+# The pre_tasks repository preflight is intentionally tagged `always` so even
+# partial runs (such as `--tags access` or `--tags ssh`) validate Proxmox VE 8
+# / Debian 12 and remove unauthorized Enterprise APT repositories before
+# admin_access invokes apt.
 - name: Harden and Prepare Bare-Metal Proxmox Hosts
   hosts: proxmox_hosts
   become: true
+  pre_tasks:
+    - name: Ensure Proxmox APT repositories are configured before package installs
+      ansible.builtin.include_role:
+        name: proxmox_host
+        tasks_from: repos.yml
+        apply:
+          tags:
+            - always
+      tags:
+        - always
   roles:
     - role: proxmox_host
       tags:

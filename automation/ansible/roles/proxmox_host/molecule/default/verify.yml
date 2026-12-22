@@ -230,10 +230,26 @@
           - proxmox_host_verify_neg_debian_blocked | default(false)
           - proxmox_host_verify_sentinel_after_neg.stat.exists
 
+    - name: Verify standalone repo preflight entry point cleans up Enterprise repo sentinel
+      ansible.builtin.include_role:
+        name: proxmox_host
+        tasks_from: repos.yml
+
+    - name: Check sentinel Enterprise repository file after standalone repo preflight
+      ansible.builtin.stat:
+        path: /etc/apt/sources.list.d/pve-enterprise.list
+      register: proxmox_host_verify_sentinel_after_preflight
+
+    - name: Assert standalone repo preflight removed sentinel and recorded preflight facts
+      ansible.builtin.assert:
+        that:
+          - not proxmox_host_verify_sentinel_after_preflight.stat.exists
+          - proxmox_host_repos_preflight_done | default(false)
+          - proxmox_host_apt_repos_changed | default(false)
+
     - name: Clean up temporary negative-test fixtures
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
       loop:
-        - /etc/apt/sources.list.d/pve-enterprise.list
         - /usr/local/bin/fake-pveversion-7

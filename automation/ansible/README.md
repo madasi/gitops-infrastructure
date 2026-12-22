@@ -14,7 +14,7 @@ ansible-playbook playbooks/harden-proxmox.yaml --limit pve-acer
 ansible-playbook playbooks/harden-proxmox.yaml --limit pve-dell01 --tags proxmox
 ```
 
-> **Note (`harden-proxmox.yaml` tag prerequisite):** On a fresh Proxmox VE 8.x host, run the full playbook or `--tags proxmox` *before* using `--tags access` or `--tags ssh` standalone. Running `--tags access` skips `proxmox_host` repository cleanup, which causes `admin_access`'s `apt` cache update to fail against the default Proxmox Enterprise repositories.
+> **Note (`harden-proxmox.yaml` always-on repo preflight):** `playbooks/harden-proxmox.yaml` runs a `proxmox_host` repository preflight in `pre_tasks` tagged `always`. Even when you narrow a run with `--tags access` or `--tags ssh`, it validates Debian 12 / Proxmox VE 8 and removes Proxmox Enterprise APT repositories first (configuring No-Subscription repos without running `apt upgrade`) so `admin_access` will not fail on `apt update` on fresh Proxmox hosts.
 
 If invoking `ansible-playbook` from the repository root, explicitly pass `ANSIBLE_CONFIG`:
 
