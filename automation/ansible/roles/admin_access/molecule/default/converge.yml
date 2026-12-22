@@ -1,0 +1,12 @@
+---
+- name: Converge admin_access role
+  hosts: all
+  vars:
+    admin_access_user: ansible
+    admin_access_password: molecule-test-password-not-real
+    admin_access_ssh_public_key: >-
+      ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMoleculeTestKeyNotForProductionUse000000000 molecule@test
+    # Molecule connects over Docker exec rather than SSH.
+    admin_access_verify_ssh_connection: false
+  roles:
+    - role: admin_access

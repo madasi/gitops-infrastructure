@@ -1,0 +1,6 @@
+---
+admin_access_sudo_group: wheel
+admin_access_ssh_service: sshd
+admin_access_packages:
+  - sudo
+  - openssh-server

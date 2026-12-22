@@ -1,0 +1,6 @@
+---
+admin_access_sudo_group: sudo
+admin_access_ssh_service: ssh
+admin_access_packages:
+  - sudo
+  - openssh-server

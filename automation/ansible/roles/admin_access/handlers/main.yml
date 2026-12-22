@@ -1,0 +1,9 @@
+---
+- name: Validate full sshd configuration
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+
+- name: Restart SSH service
+  ansible.builtin.systemd_service:
+    name: "{{ admin_access_ssh_service }}"
+    state: restarted

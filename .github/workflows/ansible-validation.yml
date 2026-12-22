@@ -86,6 +86,7 @@ jobs:
     env:
       # Keep syntax and lint checks independent of encrypted secret values.
       ANSIBLE_VARS_ENABLED: host_group_vars
+      ANSIBLE_ROLES_PATH: automation/ansible/roles
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,10 +105,16 @@ jobs:
         run: |
           ansible-galaxy collection install -r automation/ansible/requirements.yml
 
+      - name: Provide validation-only SSH key fixture
+        run: |
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIValidationOnlyPlaceholderKey0000000000000 ci@validation' > "$HOME/.ssh/id_homelab.pub"
+
       - name: Ansible Syntax Check
+        env:
+          ANSIBLE_CONFIG: automation/ansible/ansible.cfg
         run: |
           found=0
-          # Check both current root-level and refactor nested playbook paths
           for playbook in automation/ansible/*.yaml automation/ansible/*.yml automation/ansible/playbooks/*.yaml automation/ansible/playbooks/*.yml; do
             if [ -f "$playbook" ]; then
               # The Galaxy collection manifest is YAML, but not an Ansible playbook.
@@ -116,12 +123,7 @@ jobs:
               fi
               found=$((found + 1))
               echo "Running syntax check on $playbook"
-              # If testing refactor layout, use refactor inventory if present
-              if [[ "$playbook" == *"playbooks"* ]] && [ -f "automation/ansible/inventory/inventory.ini" ]; then
-                ansible-playbook --syntax-check -i automation/ansible/inventory/inventory.ini "$playbook"
-              else
-                ansible-playbook --syntax-check -i automation/ansible/inventory.ini "$playbook"
-              fi
+              ansible-playbook --syntax-check -i automation/ansible/inventory/inventory.ini "$playbook"
             fi
           done
           if [ "$found" -eq 0 ]; then
@@ -133,6 +135,30 @@ jobs:
       - name: Run Ansible Lint
         run: |
           ansible-lint --strict automation/ansible/
+
+  molecule-test:
+    name: Ansible Role Molecule Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Ansible, Molecule, and collections
+        run: |
+          python -m pip install -r requirements-ci-ansible.txt -r requirements-ci-molecule.txt
+          ansible-galaxy collection install -r automation/ansible/requirements.yml
+
+      - name: Run Molecule tests for admin_access (Debian 12 + Rocky 9)
+        working-directory: automation/ansible/roles/admin_access
+        run: molecule test
 
   sops-ciphertext-check:
     name: SOPS Ciphertext Check

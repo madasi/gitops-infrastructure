@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: admin_access
+  namespace: homelab
+  author: madasi
+  description: Provision administrative sudo user, SSH key, and validated OpenSSH hardening drop-in
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+    - name: EL
+      versions:
+        - "9"
+dependencies: []

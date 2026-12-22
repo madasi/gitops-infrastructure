@@ -1,0 +1,26 @@
+---
+# Administrative user account settings
+admin_access_user: ansible
+admin_access_shell: /bin/bash
+admin_access_sudo_passwordless: false
+
+# Password & deterministic salt so repeated runs stay strictly idempotent.
+# Override admin_access_password in SOPS (defaults to ansible_become_pass if set).
+admin_access_password: "{{ ansible_become_pass | default('') }}"
+admin_access_password_salt: "{{ inventory_hostname | hash('sha256') | truncate(16, True, '') }}"
+
+# Path to the SSH public key on the Ansible controller (or override admin_access_ssh_public_key directly).
+admin_access_ssh_public_key_path: "{{ lookup('env', 'HOME') }}/.ssh/id_homelab.pub"
+admin_access_ssh_public_key: "{{ lookup('file', admin_access_ssh_public_key_path) }}"
+
+# Verify SSH connectivity as admin_access_user before locking down sshd.
+# Set to false in container Molecule tests that connect via the Docker driver.
+admin_access_verify_ssh_connection: true
+admin_access_verify_timeout: 10
+
+# OpenSSH hardening drop-in (10- prefix ensures first-match-wins over cloud-init's 50-cloud-init.conf).
+admin_access_sshd_dropin_path: /etc/ssh/sshd_config.d/10-admin-access-hardening.conf
+admin_access_permit_root_login: "no"
+admin_access_password_authentication: "no"
+admin_access_kbd_interactive_authentication: "no"
+admin_access_pubkey_authentication: "yes"

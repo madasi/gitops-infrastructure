@@ -1,0 +1,9 @@
+---
+- name: Baseline Administrative Access and SSH Hardening
+  hosts: lxc_hosts
+  become: true
+  roles:
+    - role: admin_access
+      tags:
+        - access
+        - ssh

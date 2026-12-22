@@ -1,0 +1,66 @@
+---
+- name: Verify admin_access role state
+  hosts: all
+  vars:
+    expected_user: ansible
+    expected_key: >-
+      ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMoleculeTestKeyNotForProductionUse000000000 molecule@test
+    expected_sudo_group: "{{ 'sudo' if ansible_facts['os_family'] == 'Debian' else 'wheel' }}"
+    expected_ssh_service: "{{ 'ssh' if ansible_facts['os_family'] == 'Debian' else 'sshd' }}"
+  tasks:
+    - name: Check administrative user exists
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ expected_user }}"
+
+    - name: Check administrative user group memberships
+      ansible.builtin.command: "id -nG {{ expected_user }}"
+      register: admin_access_user_groups
+      changed_when: false
+
+    - name: Assert administrative user belongs to expected sudo group
+      ansible.builtin.assert:
+        that:
+          - expected_sudo_group in (admin_access_user_groups.stdout.split())
+
+    - name: Validate sudoers drop-in syntax
+      ansible.builtin.command: "/usr/sbin/visudo -csf /etc/sudoers.d/{{ expected_user }}"
+      changed_when: false
+
+    - name: Read authorized_keys for administrative user
+      ansible.builtin.slurp:
+        src: "/home/{{ expected_user }}/.ssh/authorized_keys"
+      register: admin_access_authorized_keys_raw
+
+    - name: Assert expected SSH public key is installed
+      ansible.builtin.assert:
+        that:
+          - expected_key in (admin_access_authorized_keys_raw.content | b64decode)
+
+    - name: Validate complete sshd configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Inspect effective sshd runtime policy
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: admin_access_sshd_effective
+      changed_when: false
+
+    - name: Assert OpenSSH hardening directives are active
+      ansible.builtin.assert:
+        that:
+          - "'permitrootlogin no' in admin_access_sshd_effective.stdout_lines"
+          - "'passwordauthentication no' in admin_access_sshd_effective.stdout_lines"
+          - "'kbdinteractiveauthentication no' in admin_access_sshd_effective.stdout_lines"
+          - "'pubkeyauthentication yes' in admin_access_sshd_effective.stdout_lines"
+
+    - name: Check SSH daemon service status
+      ansible.builtin.systemd_service:
+        name: "{{ expected_ssh_service }}"
+      register: admin_access_ssh_service_status
+
+    - name: Assert SSH daemon service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - admin_access_ssh_service_status.status.ActiveState == 'active'
+          - admin_access_ssh_service_status.status.UnitFileState == 'enabled'
