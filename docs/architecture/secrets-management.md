@@ -57,7 +57,7 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
 2. **Stage both private keys locally:** Append the new `AGE-SECRET-KEY-1...` line from `keys-new.txt` into `~/.config/sops/age/keys.txt` (`chmod 600 ~/.config/sops/age/keys.txt`) so SOPS and OpenTofu can decrypt with the old private key during transition.
 3. **Update `.sops.yaml` to the new public recipient:** Replace the old `age1...` public key in `.sops.yaml` with the new `age1...` public key on a feature branch (`chore/rotate-age-key`).
 4. **Re-encrypt all SOPS files:** Run `sops updatekeys <file>` on every `*.sops.yaml` file in the repository (`secrets.sops.yaml`, plus `generated.sops.yaml` once introduced). SOPS decrypts using the old private key in `keys.txt` and re-encrypts exclusively for the new recipient in `.sops.yaml`.
-5. **Re-encrypt OpenTofu state:** Run `tofu refresh` (or `tofu apply`) inside `automation/terraform/proxmox/`. `scripts/tofu-age-key-provider.py` unwraps the existing DEK using the old private key in `keys.txt` and re-wraps it for the new recipient in `.sops.yaml`.
+5. **Re-encrypt OpenTofu state:** Run `tofu refresh` (or `tofu apply`) inside `automation/terraform/proxmox/`. OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key in `keys.txt` and mints a fresh DEK wrapped for the new recipient in `.sops.yaml`.
 6. **Verify and merge:** Confirm `sops -d <file> > /dev/null`, `python3 scripts/check_sops_ciphertext.py`, and `tofu plan` all succeed, then commit and merge the PR to `main`.
 7. **Distribute & retire the old key:**
    * Save the new private key in the password manager and offline encrypted media.

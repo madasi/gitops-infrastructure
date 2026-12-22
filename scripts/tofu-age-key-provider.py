@@ -24,7 +24,8 @@ def get_age_recipients(repo_root: Path, key_file: Path) -> list[str]:
     sops_config = repo_root / ".sops.yaml"
     if sops_config.is_file():
         content = sops_config.read_text(encoding="utf-8")
-        recipients = sorted(set(re.findall(r"age1[0-9a-z]{58}", content)))
+        # Match both classic X25519 (62-char) and post-quantum (age1pq1...) recipients.
+        recipients = sorted(set(re.findall(r"\bage1[0-9a-z]{58,}\b", content)))
         if recipients:
             return recipients
 
