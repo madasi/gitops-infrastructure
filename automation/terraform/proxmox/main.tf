@@ -45,7 +45,7 @@ resource "proxmox_virtual_environment_container" "technitium_dns" {
   }
 
   operating_system {
-    # We will update this exact filename dynamically below
+    # Pinned Debian 12 LXC template filename
     template_file_id = "local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst"
     type             = "debian"
   }
