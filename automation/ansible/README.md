@@ -1,5 +1,9 @@
 # Ansible Automation Usage
 
+## Packaging Standard (Native Repositories First)
+
+All Ansible roles must install software from signed distribution or vendor OS package repositories (`apt` / `dnf`) whenever available (for example, Tailscale's official signed APT/DNF repos). Reject upstream shell installer scripts (`curl | bash` or downloaded `install.sh`) unless no viable native package repository exists (such as Technitium DNS), in which case explicit SHA-256 verification is mandatory before execution.
+
 ## Running Playbooks (Role & SOPS Config Discovery)
 
 `ansible.cfg` lives inside `automation/ansible/` and configures `inventory/inventory.ini`, `roles_path = roles`, and the `community.sops.sops` vars plugin.
@@ -48,8 +52,8 @@ ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rota
 ### Tailscale Notes (`playbooks/deploy-tailscale.yaml`)
 
 - **Native signed packages only:** `tailscale` installs from Tailscale's official signed APT (Debian 12) and DNF (Rocky Linux 9) repositories—never via `tailscale.com/install.sh`.
-- **Day-2 convergence without an auth key:** Nodes already in `BackendState == "Running"` reconcile `--ssh`, `--accept-dns`, `--accept-routes`, and `--advertise-routes` via `tailscale set` without requiring `tailscale_authkey`. If advertised tags (`tailscale_advertise_tags`) drift on a connected node, `tailscale set` cannot change tags—the role reconciles via `tailscale up` when `tailscale_authkey` is supplied or fails closed if `tailscale_authkey` is empty.
-- **Subnet routing:** `inventory/host_vars/pve-dell01.yml` declares `tailscale_advertise_routes: ["192.168.1.0/24"]`, which automatically enables both IPv4 and IPv6 forwarding in `/etc/sysctl.d/99-tailscale.conf`. All other hosts keep forwarding disabled by default. When a subnet router is demoted, the role removes `/etc/sysctl.d/99-tailscale.conf` and leaves live kernel forwarding untouched until reboot by default so co-located services (such as Docker or Kubernetes) are not disrupted (pass `-e tailscale_disable_ip_forwarding_on_remove=true` to disable live forwarding immediately when safe).
+- **Day-2 convergence without an auth key:** Nodes already in `BackendState == "Running"` reconcile `--ssh`, `--accept-dns`, `--accept-routes`, and `--advertise-routes` via `tailscale set` without requiring `tailscale_authkey`. If advertised tags (`tailscale_advertise_tags`) drift to a different non-empty tag set on a connected node, `tailscale set` cannot change tags—the role reconciles via `tailscale up` when `tailscale_authkey` is supplied or fails closed if `tailscale_authkey` is empty. Clearing all tags (`tailscale_advertise_tags: []`) on an already-tagged node fails closed with instructions, as Tailscale requires interactive user re-authentication or Admin Console changes to remove tags from tagged devices.
+- **Subnet routing:** `inventory/host_vars/pve-dell01.yml` declares `tailscale_advertise_routes: ["192.168.1.0/24"]`, which automatically enables both IPv4 and IPv6 forwarding in `/etc/sysctl.d/99-tailscale.conf`. All other hosts keep forwarding disabled by default. When a subnet router is demoted, the role removes `/etc/sysctl.d/99-tailscale.conf` and leaves live kernel forwarding untouched until reboot by default so co-located services (such as Docker or Kubernetes) are not disrupted (pass `-e tailscale_disable_ip_forwarding_on_remove=true` on the initial demotion or as a follow-up rerun to disable live forwarding immediately when safe).
 - **90-day auth key expiry warnings:** Optionally store `tailscale_authkey_expires: "YYYY-MM-DD"` encrypted alongside `tailscale_authkey` in `secrets.sops.yaml`. The role emits a non-fatal warning when the key is within 14 days of expiry (or already expired) so bootstrap/DR key rot is caught during routine runs.
 
 ### Proxmox OpenTofu Provisioner Notes (`playbooks/bootstrap-proxmox-tofu.yaml`)

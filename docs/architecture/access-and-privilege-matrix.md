@@ -7,8 +7,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 **Rules for changes:**
 1. **No undocumented grants:** Do not add a privilege, API scope, or sudo rule in code without recording **which tool/resource requires it**, **when it was added**, and **under what condition it can be removed** in this matrix in the same PR.
 2. **Record explicit denials:** High-blast-radius privileges that were deliberately excluded are listed alongside their revisit criteria so future troubleshooting does not accidentally re-introduce them.
-3. **Native packages first:** Prefer signed distribution or vendor OS repositories (`apt` / `dnf`) over upstream shell installer scripts. Only use a downloaded installer script when no native package repository exists (for example, Technitium DNS), and require explicit SHA-256 verification before execution.
-4. **Two-file SOPS boundary:** Human-minted secrets live in `automation/ansible/inventory/group_vars/all/secrets.sops.yaml`; machine-minted secrets written by Ansible live exclusively in `automation/ansible/inventory/group_vars/all/generated.sops.yaml`. Humans do not hand-edit `generated.sops.yaml`.
+3. **Two-file SOPS boundary:** Human-minted secrets live in `automation/ansible/inventory/group_vars/all/secrets.sops.yaml`; machine-minted secrets written by Ansible live exclusively in `automation/ansible/inventory/group_vars/all/generated.sops.yaml`. Humans do not hand-edit `generated.sops.yaml`.
 
 ---
 
