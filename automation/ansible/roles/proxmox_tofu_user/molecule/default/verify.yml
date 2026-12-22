@@ -209,6 +209,44 @@
       vars:
         proxmox_tofu_user_verify_rotated: "{{ proxmox_tofu_user_verify_rotated_raw.content | b64decode | from_json }}"
 
+    - name: Simulate an interrupted rotation by planting the pending persistence marker
+      ansible.builtin.copy:
+        dest: /var/lib/proxmox-tofu-user-persist-pending
+        content: "pending\n"
+        mode: '0600'
+
+    - name: Run normal steady-state pass (rotate_token=false) to verify automatic interrupted-rotation recovery
+      ansible.builtin.include_role:
+        name: proxmox_tofu_user
+      vars:
+        proxmox_tofu_user_pveum_binary: /usr/local/bin/mock-pveum
+        proxmox_tofu_user_rotate_token: false
+        proxmox_tofu_user_sops_file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        proxmox_tofu_user_sops_config_path: /tmp/molecule-proxmox-tofu-sops/.sops.yaml
+        proxmox_tofu_user_sops_age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+
+    - name: Verify pending persistence marker was cleared and recovered secret was persisted to SOPS
+      ansible.builtin.stat:
+        path: /var/lib/proxmox-tofu-user-persist-pending
+      register: proxmox_tofu_user_verify_marker_cleared
+
+    - name: Decrypt generated.sops.yaml after interrupted-rotation recovery
+      community.sops.load_vars:
+        file: /tmp/molecule-proxmox-tofu-sops/generated.sops.yaml
+        name: proxmox_tofu_user_verify_decrypted_v3
+        age_keyfile: /tmp/molecule-proxmox-tofu-sops/keys.txt
+      delegate_to: localhost
+      become: false
+      no_log: true
+
+    - name: Assert interrupted-rotation recovery re-minted v3 token, persisted to SOPS, and cleared marker
+      ansible.builtin.assert:
+        that:
+          - not proxmox_tofu_user_verify_marker_cleared.stat.exists
+          - proxmox_tofu_user_verify_decrypted_v3.pve_dell01_api_token_secret == 'mock-pve-secret-v3-00000000-1111'
+          - proxmox_tofu_user_verify_decrypted_v3.pve_acer_api_token_secret == 'sibling-host-secret-must-survive'
+      no_log: true
+
     - name: Verify explicitly denied privilege (Permissions.Modify) is rejected fail-fast
       block:
         - name: Invoke role with banned Permissions.Modify privilege

@@ -19,6 +19,7 @@ proxmox_tofu_user_rotate_token: false
 # Machine-managed SOPS output file (written on controller via community.sops.sops_encrypt,
 # zero plaintext written to disk, zero debug output).
 proxmox_tofu_user_persist_to_sops: true
+proxmox_tofu_user_persist_marker_path: /var/lib/proxmox-tofu-user-persist-pending
 proxmox_tofu_user_sops_file: "{{ inventory_dir }}/group_vars/all/generated.sops.yaml"
 proxmox_tofu_user_sops_key_prefix: "{{ inventory_hostname | lower | regex_replace('[^a-z0-9]+', '_') }}"
 proxmox_tofu_user_sops_config_path: ""

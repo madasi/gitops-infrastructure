@@ -27,3 +27,8 @@ tailscale_advertise_routes: []
 tailscale_enable_ip_forwarding: false
 tailscale_sysctl_file: /etc/sysctl.d/99-tailscale.conf
 tailscale_sysctl_apply: true
+# When a host stops acting as a Tailscale subnet router, removing /etc/sysctl.d/99-tailscale.conf
+# leaves live kernel forwarding active until reboot by default so co-located services (such as
+# Docker or Kubernetes) are never disrupted. Set true explicitly only when you know no other
+# service on the host relies on kernel IP forwarding and want it disabled immediately.
+tailscale_disable_ip_forwarding_on_remove: false

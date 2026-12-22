@@ -172,9 +172,50 @@
   ansible.builtin.file:
     path: "{{ tailscale_sysctl_file }}"
     state: absent
+  register: tailscale_sysctl_removed
   when: not (tailscale_ip_forwarding_effective | bool)
   tags:
     - config
+
+- name: Notify operator that live IP forwarding persists until reboot unless explicitly disabled
+  ansible.builtin.debug:
+    msg: >-
+      Removed {{ tailscale_sysctl_file }}. Live kernel IP forwarding remains enabled until reboot
+      to avoid disrupting co-located services (such as Docker or Kubernetes). Pass
+      -e tailscale_disable_ip_forwarding_on_remove=true if no other service on this host needs IP forwarding.
+  when:
+    - not (tailscale_ip_forwarding_effective | bool)
+    - tailscale_sysctl_removed.changed | default(false)
+    - not (tailscale_disable_ip_forwarding_on_remove | bool)
+  tags:
+    - config
+
+- name: Disable live IPv4 and IPv6 forwarding immediately when explicitly opted in on router removal
+  when:
+    - not (tailscale_ip_forwarding_effective | bool)
+    - tailscale_sysctl_removed.changed | default(false)
+    - tailscale_disable_ip_forwarding_on_remove | bool
+    - tailscale_sysctl_apply | bool
+  tags:
+    - config
+  block:
+    - name: Reset live kernel IP forwarding sysctls to 0
+      ansible.builtin.command:
+        argv:
+          - sysctl
+          - -w
+          - "{{ item }}=0"
+      loop:
+        - net.ipv4.ip_forward
+        - net.ipv6.conf.all.forwarding
+      changed_when: true
+
+    - name: Re-apply remaining system sysctl configs so other services retain declared settings
+      ansible.builtin.command:
+        argv:
+          - sysctl
+          - --system
+      changed_when: false
 
 - name: Converge Tailscale node authentication and runtime flags
   when: tailscale_configure_node | bool
@@ -202,6 +243,8 @@
     - name: Parse current Tailscale backend state
       ansible.builtin.set_fact:
         tailscale_backend_state: "{{ (tailscale_status_cmd.stdout | from_json).BackendState | default('Unknown') }}"
+        tailscale_prefs_drifted: false
+        tailscale_tags_drifted: false
 
     - name: Require tailscale_authkey when node is not authenticated
       ansible.builtin.assert:
@@ -213,7 +256,53 @@
       no_log: true
       when: tailscale_backend_state != 'Running'
 
-    - name: Build tailscale up argument list for initial authentication
+    - name: Query active Tailscale daemon preferences when already connected
+      ansible.builtin.command:
+        argv:
+          - "{{ tailscale_binary }}"
+          - debug
+          - prefs
+      register: tailscale_prefs_cmd
+      changed_when: false
+      when: tailscale_backend_state == 'Running'
+
+    - name: Evaluate Tailscale preference and tag drift
+      ansible.builtin.set_fact:
+        tailscale_prefs_json: "{{ tailscale_prefs_cmd.stdout | from_json }}"
+      when: tailscale_backend_state == 'Running'
+
+    - name: Determine whether Tailscale runtime flags or advertised tags drifted
+      ansible.builtin.set_fact:
+        tailscale_prefs_drifted: >-
+          {{
+            ((tailscale_prefs_json.RunSSH | default(false) | bool) != (tailscale_ssh_enabled | bool))
+            or ((tailscale_prefs_json.CorpDNS | default(true) | bool) != (tailscale_accept_dns | bool))
+            or ((tailscale_prefs_json.RouteAll | default(false) | bool) != (tailscale_accept_routes | bool))
+            or (((tailscale_prefs_json.AdvertiseRoutes | default([], true)) | sort) != (tailscale_advertise_routes | sort))
+          }}
+        tailscale_tags_drifted: >-
+          {{
+            ((tailscale_prefs_json.AdvertiseTags | default([], true)) | sort)
+            != (tailscale_advertise_tags | sort)
+          }}
+      when: tailscale_backend_state == 'Running'
+
+    - name: Require tailscale_authkey when connected node tags have drifted
+      ansible.builtin.assert:
+        that:
+          - (tailscale_authkey | trim | length) > 0
+        fail_msg: >-
+          Tailscale advertised tags drifted on connected node
+          (current={{ tailscale_prefs_json.AdvertiseTags | default([], true) | sort }},
+          desired={{ tailscale_advertise_tags | sort }}).
+          `tailscale set` cannot modify tags on a connected node; provide a valid tailscale_authkey
+          to reconcile via `tailscale up` or update the node's tags in the Tailscale Admin Console.
+      no_log: true
+      when:
+        - tailscale_backend_state == 'Running'
+        - tailscale_tags_drifted | bool
+
+    - name: Build tailscale up argument list for initial join or tag reconciliation
       ansible.builtin.set_fact:
         tailscale_up_argv: >-
           {{
@@ -233,40 +322,18 @@
             )
           }}
       no_log: true
-      when: tailscale_backend_state != 'Running'
+      when: >-
+        (tailscale_backend_state != 'Running')
+        or (tailscale_tags_drifted | default(false) | bool)
 
-    - name: Authenticate and bring up Tailscale node
+    - name: Authenticate or reconcile drifted tags via tailscale up
       ansible.builtin.command:
         argv: "{{ tailscale_up_argv }}"
       no_log: true
       changed_when: true
-      when: tailscale_backend_state != 'Running'
-
-    - name: Query active Tailscale daemon preferences when already connected
-      ansible.builtin.command:
-        argv:
-          - "{{ tailscale_binary }}"
-          - debug
-          - prefs
-      register: tailscale_prefs_cmd
-      changed_when: false
-      when: tailscale_backend_state == 'Running'
-
-    - name: Evaluate Tailscale preference drift
-      ansible.builtin.set_fact:
-        tailscale_prefs_json: "{{ tailscale_prefs_cmd.stdout | from_json }}"
-      when: tailscale_backend_state == 'Running'
-
-    - name: Determine whether Tailscale runtime flags drifted
-      ansible.builtin.set_fact:
-        tailscale_prefs_drifted: >-
-          {{
-            ((tailscale_prefs_json.RunSSH | default(false) | bool) != (tailscale_ssh_enabled | bool))
-            or ((tailscale_prefs_json.CorpDNS | default(true) | bool) != (tailscale_accept_dns | bool))
-            or ((tailscale_prefs_json.RouteAll | default(false) | bool) != (tailscale_accept_routes | bool))
-            or (((tailscale_prefs_json.AdvertiseRoutes | default([], true)) | sort) != (tailscale_advertise_routes | sort))
-          }}
-      when: tailscale_backend_state == 'Running'
+      when: >-
+        (tailscale_backend_state != 'Running')
+        or (tailscale_tags_drifted | default(false) | bool)
 
     - name: Converge drifted Tailscale runtime flags without re-authenticating
       ansible.builtin.command:
@@ -280,4 +347,5 @@
       changed_when: true
       when:
         - tailscale_backend_state == 'Running'
+        - not (tailscale_tags_drifted | bool)
         - tailscale_prefs_drifted | bool

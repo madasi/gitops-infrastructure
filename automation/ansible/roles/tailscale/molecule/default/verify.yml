@@ -190,3 +190,93 @@
           ansible.builtin.assert:
             that:
               - ansible_failed_task.name == 'Require tailscale_authkey when node is not authenticated'
+
+    - name: Verify connected node with mismatched tags fails closed when authkey is empty
+      block:
+        - name: Seed Running mock state with mismatched tag
+          ansible.builtin.copy:
+            dest: /var/tmp/mock-tailscale-state.json
+            mode: '0644'
+            content: >-
+              {{
+                {
+                  'BackendState': 'Running',
+                  'RunSSH': true,
+                  'CorpDNS': false,
+                  'RouteAll': false,
+                  'AdvertiseRoutes': (tailscale_advertise_routes | default([])),
+                  'AdvertiseTags': ['tag:legacy'],
+                  'up_calls': 1,
+                  'set_calls': 1,
+                } | to_json
+              }}
+
+        - name: Run role without authkey on tag-drifted connected node
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_sysctl_apply: false
+
+        - name: Fail if tag drift was silently ignored without authkey
+          ansible.builtin.fail:
+            msg: "tailscale role unexpectedly ignored tag drift without tailscale_authkey"
+      rescue:
+        - name: Confirm tag-drift authkey assertion fired
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Require tailscale_authkey when connected node tags have drifted'
+
+    - name: Reconcile mismatched tags on connected node when valid authkey is supplied
+      ansible.builtin.include_role:
+        name: tailscale
+      vars:
+        tailscale_install_enabled: false
+        tailscale_manage_service: false
+        tailscale_binary: /usr/local/bin/mock-tailscale
+        tailscale_authkey: tskey-auth-molecule-tag-reconcile
+        tailscale_authkey_expires: ""
+        tailscale_sysctl_apply: false
+
+    - name: Read mock tailscale state after tag reconciliation
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-tailscale-state.json
+      register: tailscale_verify_tags_reconciled_raw
+
+    - name: Assert mismatched tags were reconciled via tailscale up without calling tailscale set
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_tags_reconciled.AdvertiseTags == ['tag:server']
+          - tailscale_verify_tags_reconciled.up_calls == 2
+          - tailscale_verify_tags_reconciled.set_calls == 1
+      vars:
+        tailscale_verify_tags_reconciled: "{{ tailscale_verify_tags_reconciled_raw.content | b64decode | from_json }}"
+
+    - name: Verify demoting subnet router removes /etc/sysctl.d/99-tailscale.conf cleanly
+      when: inventory_hostname == 'debian-12'
+      block:
+        - name: Re-run role with empty advertise_routes to demote subnet router
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: false
+            tailscale_manage_service: false
+            tailscale_binary: /usr/local/bin/mock-tailscale
+            tailscale_authkey: ""
+            tailscale_authkey_expires: ""
+            tailscale_advertise_routes: []
+            tailscale_sysctl_apply: false
+
+        - name: Stat /etc/sysctl.d/99-tailscale.conf after subnet router demotion
+          ansible.builtin.stat:
+            path: /etc/sysctl.d/99-tailscale.conf
+          register: tailscale_verify_demoted_sysctl
+
+        - name: Assert sysctl drop-in was removed
+          ansible.builtin.assert:
+            that:
+              - not tailscale_verify_demoted_sysctl.stat.exists

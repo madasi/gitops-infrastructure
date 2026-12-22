@@ -141,12 +141,27 @@
         | default({})
       }}
 
+- name: Check for pending SOPS persistence marker from an interrupted rotation
+  ansible.builtin.stat:
+    path: "{{ proxmox_tofu_user_persist_marker_path }}"
+  register: proxmox_tofu_user_pending_marker
+  when: proxmox_tofu_user_persist_to_sops | bool
+
 - name: Determine whether a new API token must be minted or rotated
   ansible.builtin.set_fact:
+    proxmox_tofu_user_recovering_rotation: >-
+      {{
+        (proxmox_tofu_user_persist_to_sops | bool)
+        and (proxmox_tofu_user_pending_marker.stat.exists | default(false))
+      }}
     proxmox_tofu_user_will_mint_token: >-
       {{
         ((proxmox_tofu_user_existing_token | length) == 0)
         or (proxmox_tofu_user_rotate_token | bool)
+        or (
+          (proxmox_tofu_user_persist_to_sops | bool)
+          and (proxmox_tofu_user_pending_marker.stat.exists | default(false))
+        )
       }}
 
 - name: Preflight controller SOPS binary before minting or rotating any token
@@ -187,7 +202,18 @@
     - proxmox_tofu_user_will_mint_token | bool
     - proxmox_tofu_user_preflight_sops_stat.stat.exists
 
-- name: Remove existing API token before explicit rotation
+- name: Record pending SOPS persistence marker before mutating Proxmox token
+  ansible.builtin.copy:
+    dest: "{{ proxmox_tofu_user_persist_marker_path }}"
+    content: "pending\n"
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - proxmox_tofu_user_persist_to_sops | bool
+    - proxmox_tofu_user_will_mint_token | bool
+
+- name: Remove existing API token before rotation or interrupted-rotation recovery
   ansible.builtin.command:
     argv:
       - "{{ proxmox_tofu_user_pveum_binary }}"
@@ -199,7 +225,7 @@
   changed_when: true
   when:
     - (proxmox_tofu_user_existing_token | length) > 0
-    - proxmox_tofu_user_rotate_token | bool
+    - (proxmox_tofu_user_rotate_token | bool) or (proxmox_tofu_user_recovering_rotation | bool)
 
 - name: Enforce privilege separation (privsep=1) in place on existing token
   ansible.builtin.command:
@@ -215,7 +241,7 @@
   changed_when: true
   when:
     - (proxmox_tofu_user_existing_token | length) > 0
-    - not (proxmox_tofu_user_rotate_token | bool)
+    - not (proxmox_tofu_user_will_mint_token | bool)
     - (proxmox_tofu_user_existing_token.privsep | default(1) | int) != 1
 
 - name: Mint privilege-separated Proxmox API token (privsep=1)
@@ -244,6 +270,84 @@
       token_secret: "{{ (proxmox_tofu_user_token_add_cmd.stdout | from_json).value }}"
   no_log: true
   when: proxmox_tofu_user_will_mint_token | bool
+
+- name: Persist newly minted Proxmox API tokens immediately to SOPS ciphertext on controller
+  when: proxmox_tofu_user_persist_to_sops | bool
+  run_once: true
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Reset minted token update map before aggregation
+      ansible.builtin.set_fact:
+        proxmox_tofu_user_minted_updates: {}
+      no_log: true
+
+    - name: Aggregate newly minted Proxmox API tokens across play hosts
+      ansible.builtin.set_fact:
+        proxmox_tofu_user_minted_updates: >-
+          {{
+            proxmox_tofu_user_minted_updates
+            | combine({
+                (hostvars[item].proxmox_tofu_user_minted_token.key_prefix ~ '_api_token_id'): hostvars[item].proxmox_tofu_user_minted_token.token_id,
+                (hostvars[item].proxmox_tofu_user_minted_token.key_prefix ~ '_api_token_secret'): hostvars[item].proxmox_tofu_user_minted_token.token_secret,
+              })
+          }}
+      loop: "{{ ansible_play_hosts }}"
+      when: (hostvars[item].proxmox_tofu_user_minted_token | default({}) | length) > 0
+      no_log: true
+
+    - name: Check whether generated SOPS file already exists on controller
+      ansible.builtin.stat:
+        path: "{{ proxmox_tofu_user_sops_file }}"
+      register: proxmox_tofu_user_sops_stat
+      when: (proxmox_tofu_user_minted_updates | length) > 0
+
+    - name: Load existing generated SOPS entries to preserve other hosts
+      community.sops.load_vars:
+        file: "{{ proxmox_tofu_user_sops_file }}"
+        name: proxmox_tofu_user_existing_sops
+        register_values_as_secrets: true
+        sops_binary: "{{ proxmox_tofu_user_sops_binary }}"
+        config_path: "{{ proxmox_tofu_user_sops_config_path if (proxmox_tofu_user_sops_config_path | length > 0) else omit }}"
+        age_keyfile: "{{ proxmox_tofu_user_sops_age_keyfile if (proxmox_tofu_user_sops_age_keyfile | length > 0) else omit }}"
+      no_log: true
+      when:
+        - (proxmox_tofu_user_minted_updates | length) > 0
+        - proxmox_tofu_user_sops_stat.stat.exists
+
+    - name: Ensure parent directory for generated SOPS file exists
+      ansible.builtin.file:
+        path: "{{ proxmox_tofu_user_sops_file | dirname }}"
+        state: directory
+        mode: '0755'
+      when: (proxmox_tofu_user_minted_updates | length) > 0
+
+    - name: Encrypt merged Proxmox API tokens directly into generated SOPS file
+      community.sops.sops_encrypt:
+        path: "{{ proxmox_tofu_user_sops_file }}"
+        content_yaml: >-
+          {{
+            (
+              proxmox_tofu_user_existing_sops
+              if proxmox_tofu_user_sops_stat.stat.exists
+              else {}
+            )
+            | combine(proxmox_tofu_user_minted_updates)
+          }}
+        mode: '0644'
+        sops_binary: "{{ proxmox_tofu_user_sops_binary }}"
+        config_path: "{{ proxmox_tofu_user_sops_config_path if (proxmox_tofu_user_sops_config_path | length > 0) else omit }}"
+        age_keyfile: "{{ proxmox_tofu_user_sops_age_keyfile if (proxmox_tofu_user_sops_age_keyfile | length > 0) else omit }}"
+      no_log: true
+      when: (proxmox_tofu_user_minted_updates | length) > 0
+
+- name: Clear pending SOPS persistence marker after encrypted token is safely saved
+  ansible.builtin.file:
+    path: "{{ proxmox_tofu_user_persist_marker_path }}"
+    state: absent
+  when:
+    - proxmox_tofu_user_persist_to_sops | bool
+    - proxmox_tofu_user_will_mint_token | bool
 
 - name: Query existing Proxmox ACLs
   ansible.builtin.command:
@@ -353,73 +457,3 @@
       | list
       | length
     ) > 0
-
-- name: Persist newly minted Proxmox API tokens directly into SOPS ciphertext on controller
-  when: proxmox_tofu_user_persist_to_sops | bool
-  run_once: true
-  delegate_to: localhost
-  become: false
-  block:
-    - name: Reset minted token update map before aggregation
-      ansible.builtin.set_fact:
-        proxmox_tofu_user_minted_updates: {}
-      no_log: true
-
-    - name: Aggregate newly minted Proxmox API tokens across play hosts
-      ansible.builtin.set_fact:
-        proxmox_tofu_user_minted_updates: >-
-          {{
-            proxmox_tofu_user_minted_updates
-            | combine({
-                (hostvars[item].proxmox_tofu_user_minted_token.key_prefix ~ '_api_token_id'): hostvars[item].proxmox_tofu_user_minted_token.token_id,
-                (hostvars[item].proxmox_tofu_user_minted_token.key_prefix ~ '_api_token_secret'): hostvars[item].proxmox_tofu_user_minted_token.token_secret,
-              })
-          }}
-      loop: "{{ ansible_play_hosts }}"
-      when: (hostvars[item].proxmox_tofu_user_minted_token | default({}) | length) > 0
-      no_log: true
-
-    - name: Check whether generated SOPS file already exists on controller
-      ansible.builtin.stat:
-        path: "{{ proxmox_tofu_user_sops_file }}"
-      register: proxmox_tofu_user_sops_stat
-      when: (proxmox_tofu_user_minted_updates | length) > 0
-
-    - name: Load existing generated SOPS entries to preserve other hosts
-      community.sops.load_vars:
-        file: "{{ proxmox_tofu_user_sops_file }}"
-        name: proxmox_tofu_user_existing_sops
-        register_values_as_secrets: true
-        sops_binary: "{{ proxmox_tofu_user_sops_binary }}"
-        config_path: "{{ proxmox_tofu_user_sops_config_path if (proxmox_tofu_user_sops_config_path | length > 0) else omit }}"
-        age_keyfile: "{{ proxmox_tofu_user_sops_age_keyfile if (proxmox_tofu_user_sops_age_keyfile | length > 0) else omit }}"
-      no_log: true
-      when:
-        - (proxmox_tofu_user_minted_updates | length) > 0
-        - proxmox_tofu_user_sops_stat.stat.exists
-
-    - name: Ensure parent directory for generated SOPS file exists
-      ansible.builtin.file:
-        path: "{{ proxmox_tofu_user_sops_file | dirname }}"
-        state: directory
-        mode: '0755'
-      when: (proxmox_tofu_user_minted_updates | length) > 0
-
-    - name: Encrypt merged Proxmox API tokens directly into generated SOPS file
-      community.sops.sops_encrypt:
-        path: "{{ proxmox_tofu_user_sops_file }}"
-        content_yaml: >-
-          {{
-            (
-              proxmox_tofu_user_existing_sops
-              if proxmox_tofu_user_sops_stat.stat.exists
-              else {}
-            )
-            | combine(proxmox_tofu_user_minted_updates)
-          }}
-        mode: '0644'
-        sops_binary: "{{ proxmox_tofu_user_sops_binary }}"
-        config_path: "{{ proxmox_tofu_user_sops_config_path if (proxmox_tofu_user_sops_config_path | length > 0) else omit }}"
-        age_keyfile: "{{ proxmox_tofu_user_sops_age_keyfile if (proxmox_tofu_user_sops_age_keyfile | length > 0) else omit }}"
-      no_log: true
-      when: (proxmox_tofu_user_minted_updates | length) > 0

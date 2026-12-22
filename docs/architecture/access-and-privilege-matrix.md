@@ -103,7 +103,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | `--accept-dns=false` | **Granted** | Preserves host/internal DNS ownership (`inside.madasi.com`) without Tailscale overriding `/etc/resolv.conf` |
 | `--advertise-routes=192.168.1.0/24` + IPv4/IPv6 forwarding | **Granted on `pve-dell01` only** | Dedicated primary subnet router declared in `inventory/host_vars/pve-dell01.yml`; disabled by default on all other hosts |
 | `--accept-routes=true` | **Denied (default `false`)** | Avoids unexpected routing loops or asymmetric paths on LAN infrastructure hosts |
-| `--advertise-exit-node` | **Denied** | Infrastructure hypervisors are not general internet exit nodes |
+| `--advertise-exit-node` | **Currently disabled (`false`)** | Not enabled during initial baseline; revisit when intentionally configuring a home-VPN / mobile DNS-filtering exit node (with `exit-node-allow-lan-access` as needed) |
 
 ---
 
