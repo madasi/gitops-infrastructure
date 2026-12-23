@@ -1,0 +1,20 @@
+---
+- name: Verify explicitly denied privilege is rejected fail-fast for {{ proxmox_tofu_user_test_denied_priv }}
+  block:
+    - name: Invoke role with banned privilege {{ proxmox_tofu_user_test_denied_priv }}
+      ansible.builtin.include_role:
+        name: proxmox_tofu_user
+      vars:
+        proxmox_tofu_user_pveum_binary: /usr/local/bin/mock-pveum
+        proxmox_tofu_user_role_privileges:
+          - VM.Audit
+          - "{{ proxmox_tofu_user_test_denied_priv }}"
+
+    - name: Fail if banned privilege was accepted
+      ansible.builtin.fail:
+        msg: "proxmox_tofu_user unexpectedly allowed {{ proxmox_tofu_user_test_denied_priv }}"
+  rescue:
+    - name: Confirm privilege guardrail assertion fired for {{ proxmox_tofu_user_test_denied_priv }}
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_task.name == 'Assert privilege list is non-empty and valid'
