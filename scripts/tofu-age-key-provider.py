@@ -2,6 +2,17 @@
 """OpenTofu external key provider wrapping state DEKs with SOPS age keys.
 
 Protocol spec: https://opentofu.org/docs/language/state/encryption/#external
+
+Recipient selection policy (fail closed):
+- Reads `.sops.yaml` strictly as YAML using PyYAML (comments ignored).
+- Never falls back to deriving recipients from local private keys in `keys.txt`.
+- Rejects `key_groups` and `shamir_threshold` because `age -r` cannot enforce
+  SOPS threshold cryptography.
+- When `.sops.yaml` defines a single `creation_rules` entry, uses that rule's
+  `age` recipients as the repository-wide default.
+- When `.sops.yaml` defines multiple `creation_rules` entries, selects only the
+  first rule whose `path_regex` matches the target OpenTofu state path (or an
+  explicit catch-all rule without `path_regex`), and fails closed if none match.
 """
 
 from __future__ import annotations
@@ -14,10 +25,19 @@ import re
 import subprocess
 import sys
 
-import yaml
+try:
+    import yaml
+except ImportError as exc:
+    raise SystemExit(
+        "PyYAML is required by scripts/tofu-age-key-provider.py to parse .sops.yaml safely. "
+        "Install it for the python3 interpreter OpenTofu invokes via "
+        "'python3 -m pip install -r requirements-ci-yaml.txt' or your OS package manager "
+        "(for example, python3-yaml / python-yaml)."
+    ) from exc
 
 # Matches both classic X25519 (62-char) and post-quantum (age1pq1...) recipients.
 AGE_RECIPIENT_RE = re.compile(r"^age1[0-9a-z]{58,}$")
+DEFAULT_STATE_PATH = "automation/terraform/proxmox/terraform.tfstate"
 
 
 def get_age_key_file() -> Path:
@@ -47,7 +67,57 @@ def _extract_age_values(raw_value: object, source: str) -> list[str]:
     return tokens
 
 
-def get_age_recipients(repo_root: Path) -> list[str]:
+def _select_state_rule(
+    creation_rules: list[object],
+    sops_config: Path,
+    state_path: str,
+) -> tuple[int, dict]:
+    for idx, rule in enumerate(creation_rules):
+        if not isinstance(rule, dict):
+            raise RuntimeError(f"{sops_config} creation_rules[{idx}] must be a mapping.")
+
+    # Single-rule .sops.yaml acts as the unambiguous repository-wide recipient rule.
+    if len(creation_rules) == 1:
+        return 0, creation_rules[0]
+
+    # Multi-rule .sops.yaml must match the state path explicitly (SOPS first-match order);
+    # never merge unrelated creation rules into a single recipient list.
+    for idx, rule in enumerate(creation_rules):
+        path_regex = rule.get("path_regex")
+        if path_regex is None or path_regex == "":
+            return idx, rule
+        if not isinstance(path_regex, str):
+            raise RuntimeError(
+                f"{sops_config} creation_rules[{idx}].path_regex must be a string."
+            )
+        try:
+            if re.search(path_regex, state_path):
+                return idx, rule
+        except re.error as exc:
+            raise RuntimeError(
+                f"Invalid path_regex in {sops_config} creation_rules[{idx}]: {exc}"
+            ) from exc
+
+    raise RuntimeError(
+        f"{sops_config} defines multiple creation_rules, but none match OpenTofu state path "
+        f"{state_path!r}. Add an explicit creation_rules entry with a path_regex matching "
+        f"terraform.tfstate rather than merging unrelated SOPS rules."
+    )
+
+
+def _resolve_state_path(repo_root: Path, cwd: Path | None = None) -> str:
+    current = (cwd or Path.cwd()).resolve()
+    root = repo_root.resolve()
+    try:
+        rel = current.relative_to(root)
+    except ValueError:
+        return DEFAULT_STATE_PATH
+    if rel == Path("."):
+        return DEFAULT_STATE_PATH
+    return (rel / "terraform.tfstate").as_posix()
+
+
+def get_age_recipients(repo_root: Path, state_path: str = DEFAULT_STATE_PATH) -> list[str]:
     """Parse configured age recipients strictly from .sops.yaml (fail closed)."""
     sops_config = repo_root / ".sops.yaml"
     if not sops_config.is_file():
@@ -65,31 +135,21 @@ def get_age_recipients(repo_root: Path) -> list[str]:
     if not isinstance(creation_rules, list) or not creation_rules:
         raise RuntimeError(f"{sops_config} must define a non-empty creation_rules list.")
 
-    recipients: set[str] = set()
-    for idx, rule in enumerate(creation_rules):
-        if not isinstance(rule, dict):
-            raise RuntimeError(f"{sops_config} creation_rules[{idx}] must be a mapping.")
-        recipients.update(_extract_age_values(rule.get("age"), f".sops.yaml creation_rules[{idx}].age"))
+    idx, rule = _select_state_rule(creation_rules, sops_config, state_path)
 
-        key_groups = rule.get("key_groups")
-        if key_groups is not None:
-            if not isinstance(key_groups, list):
-                raise RuntimeError(f"{sops_config} creation_rules[{idx}].key_groups must be a list.")
-            for kg_idx, group in enumerate(key_groups):
-                if not isinstance(group, dict):
-                    raise RuntimeError(
-                        f"{sops_config} creation_rules[{idx}].key_groups[{kg_idx}] must be a mapping."
-                    )
-                recipients.update(
-                    _extract_age_values(
-                        group.get("age"),
-                        f".sops.yaml creation_rules[{idx}].key_groups[{kg_idx}].age",
-                    )
-                )
+    if rule.get("key_groups") is not None or rule.get("shamir_threshold") is not None:
+        raise RuntimeError(
+            f"{sops_config} creation_rules[{idx}] uses key_groups/shamir_threshold, which "
+            "cannot be enforced by age -r in tofu-age-key-provider.py. Define an explicit "
+            "age recipient list for OpenTofu state without threshold key_groups."
+        )
 
+    recipients = set(
+        _extract_age_values(rule.get("age"), f".sops.yaml creation_rules[{idx}].age")
+    )
     if not recipients:
         raise RuntimeError(
-            f"No valid age1... recipients configured in {sops_config} creation_rules."
+            f"No valid age1... recipients configured in {sops_config} creation_rules[{idx}]."
         )
 
     return sorted(recipients)
@@ -133,10 +193,10 @@ def main() -> int:
     ext_data = incoming.get("external_data") if isinstance(incoming, dict) else None
     incoming_wrapped_b64 = ext_data.get("age") if isinstance(ext_data, dict) else None
 
-    # Always mint a fresh DEK wrapped exclusively for .sops.yaml creation_rules
-    # recipients so key rotation works safely on both fresh and existing state.
+    # Always mint a fresh DEK wrapped exclusively for the selected .sops.yaml
+    # recipient(s) so key rotation works safely on both fresh and existing state.
     encryption_key = os.urandom(32)
-    recipients = get_age_recipients(repo_root)
+    recipients = get_age_recipients(repo_root, state_path=_resolve_state_path(repo_root))
     new_wrapped_b64 = wrap_key(encryption_key, recipients)
 
     if incoming_wrapped_b64:

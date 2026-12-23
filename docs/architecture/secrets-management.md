@@ -36,7 +36,9 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
 
 ### OpenTofu (`automation/terraform/`)
 * Sensitive provider credentials are read at runtime via the `carlpett/sops` provider from the encrypted SOPS files in `automation/ansible/inventory/group_vars/all/`.
-* OpenTofu state (`terraform.tfstate`) uses native client-side state encryption (`encryption {}` block in `providers.tf`) wired to `scripts/tofu-age-key-provider.py`, which wraps and unwraps OpenTofu's 32-byte data encryption key (DEK) using the `.sops.yaml` public recipient and `~/.config/sops/age/keys.txt`.
+* OpenTofu state (`terraform.tfstate`) uses native client-side state encryption (`encryption {}` block in `providers.tf`) wired to `scripts/tofu-age-key-provider.py`, which wraps and unwraps OpenTofu's 32-byte data encryption key (DEK) using `.sops.yaml` public recipient(s) and `~/.config/sops/age/keys.txt`.
+  * **Strict recipient policy (fail closed):** `scripts/tofu-age-key-provider.py` parses `.sops.yaml` with `PyYAML` (ignoring comments), never falls back to local private keys, rejects `key_groups`/`shamir_threshold` rules (which `age -r` cannot enforce), uses the single rule in single-rule `.sops.yaml` files, and requires an explicit `path_regex` matching `terraform.tfstate` (or catch-all rule) if multiple `creation_rules` exist.
+  * **Local runtime prerequisites:** The `python3` interpreter on `PATH` invoked by OpenTofu must have `PyYAML` installed (`python3 -m pip install -r requirements-ci-yaml.txt` or your OS `python3-yaml` / `python-yaml` package), alongside the `age` binary on `PATH`.
 * Encrypted `terraform.tfstate` files are tracked in Git so state syncs across operator workstations, while `*.tfstate.*` backup files remain ignored via `.gitignore`.
 
 ### Kubernetes & Argo CD (Planned)

@@ -24,7 +24,9 @@ def load_key_provider_module():
     return module
 
 
-def invoke_provider(script: Path, payload: object, key_file: Path) -> dict:
+def invoke_provider(
+    script: Path, payload: object, key_file: Path, cwd: Path | None = None
+) -> dict:
     env = {**os.environ, "SOPS_AGE_KEY_FILE": str(key_file)}
     proc = subprocess.run(
         [sys.executable, str(script)],
@@ -32,6 +34,7 @@ def invoke_provider(script: Path, payload: object, key_file: Path) -> dict:
         text=True,
         capture_output=True,
         check=True,
+        cwd=str(cwd) if cwd is not None else None,
         env=env,
     )
     lines = proc.stdout.strip().splitlines()
@@ -78,24 +81,62 @@ class KeyProviderRecipientTests(unittest.TestCase):
 
         self.assertEqual(recipients, [active])
 
-    def test_supports_key_groups_age_recipient_list(self) -> None:
+    def test_multi_rule_selects_only_explicit_state_matching_rule(self) -> None:
         mod = load_key_provider_module()
-        first = "age1" + "d" * 58
-        second = "age1pq1" + "e" * 120
+        sops_only_key = "age1" + "d" * 58
+        state_key = "age1" + "e" * 58
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".sops.yaml").write_text(
                 f"creation_rules:\n"
-                f"  - key_groups:\n"
-                f"      - age:\n"
-                f"          - '{first}'\n"
-                f"          - '{second}'\n",
+                f"  - path_regex: .*\\.sops\\.yaml$\n"
+                f"    age: '{sops_only_key}'\n"
+                f"  - path_regex: terraform\\.tfstate$\n"
+                f"    age: '{state_key}'\n",
                 encoding="utf-8",
             )
             recipients = mod.get_age_recipients(root)
 
-        self.assertEqual(recipients, sorted([first, second]))
+        self.assertEqual(recipients, [state_key])
+
+    def test_multi_rule_fails_closed_when_no_rule_matches_state_path(self) -> None:
+        mod = load_key_provider_module()
+        key_a = "age1" + "f" * 58
+        key_b = "age1" + "g" * 58
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  - path_regex: .*\\.sops\\.yaml$\n"
+                f"    age: '{key_a}'\n"
+                f"  - path_regex: other/.*\\.yaml$\n"
+                f"    age: '{key_b}'\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError):
+                mod.get_age_recipients(root)
+
+    def test_rejects_key_groups_and_shamir_threshold_rules(self) -> None:
+        mod = load_key_provider_module()
+        first = "age1" + "h" * 58
+        second = "age1" + "j" * 58
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  - shamir_threshold: 2\n"
+                f"    key_groups:\n"
+                f"      - age:\n"
+                f"          - '{first}'\n"
+                f"      - age:\n"
+                f"          - '{second}'\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError):
+                mod.get_age_recipients(root)
 
     def test_rejects_short_invalid_age_strings(self) -> None:
         mod = load_key_provider_module()
@@ -153,6 +194,95 @@ class KeyProviderProtocolTests(unittest.TestCase):
 
             with self.assertRaises(subprocess.CalledProcessError):
                 invoke_provider(copied_script, None, key_file)
+
+    def test_multi_rule_isolation_prevents_unrelated_rule_key_from_decrypting_state(self) -> None:
+        """When multiple rules exist, an unrelated rule's key must not be able to
+        decrypt wrapped OpenTofu state metadata."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+
+            key_other = root / "key-other.txt"
+            key_state = root / "key-state.txt"
+            subprocess.run(["age-keygen", "-o", str(key_other)], check=True, capture_output=True)
+            subprocess.run(["age-keygen", "-o", str(key_state)], check=True, capture_output=True)
+            pub_other = subprocess.run(
+                ["age-keygen", "-y", str(key_other)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            pub_state = subprocess.run(
+                ["age-keygen", "-y", str(key_state)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  - path_regex: .*\\.sops\\.yaml$\n"
+                f"    age: '{pub_other}'\n"
+                f"  - path_regex: terraform\\.tfstate$\n"
+                f"    age: '{pub_state}'\n",
+                encoding="utf-8",
+            )
+
+            result = invoke_provider(copied_script, None, key_state)
+            wrapped = result["meta"]["external_data"]["age"]
+
+            # State key decrypts cleanly
+            verified = invoke_provider(
+                copied_script, {"external_data": {"age": wrapped}}, key_state
+            )
+            self.assertEqual(verified["keys"]["decryption_key"], result["keys"]["encryption_key"])
+
+            # Unrelated rule's key CANNOT decrypt state metadata
+            with self.assertRaises(subprocess.CalledProcessError):
+                invoke_provider(copied_script, {"external_data": {"age": wrapped}}, key_other)
+
+    def test_multi_rule_resolves_state_path_from_invoking_root_module(self) -> None:
+        """Invoking the provider from a root module inside the repo must match
+        that module's relative terraform.tfstate path rather than a hardcoded one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+
+            gcp_dir = root / "automation" / "terraform" / "gcp"
+            gcp_dir.mkdir(parents=True)
+
+            key_proxmox = root / "key-proxmox.txt"
+            key_gcp = root / "key-gcp.txt"
+            subprocess.run(["age-keygen", "-o", str(key_proxmox)], check=True, capture_output=True)
+            subprocess.run(["age-keygen", "-o", str(key_gcp)], check=True, capture_output=True)
+            pub_proxmox = subprocess.run(
+                ["age-keygen", "-y", str(key_proxmox)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            pub_gcp = subprocess.run(
+                ["age-keygen", "-y", str(key_gcp)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  - path_regex: automation/terraform/proxmox/terraform\\.tfstate$\n"
+                f"    age: '{pub_proxmox}'\n"
+                f"  - path_regex: automation/terraform/gcp/terraform\\.tfstate$\n"
+                f"    age: '{pub_gcp}'\n",
+                encoding="utf-8",
+            )
+
+            result = invoke_provider(copied_script, None, key_gcp, cwd=gcp_dir)
+            wrapped = result["meta"]["external_data"]["age"]
+
+            verified = invoke_provider(
+                copied_script, {"external_data": {"age": wrapped}}, key_gcp, cwd=gcp_dir
+            )
+            self.assertEqual(verified["keys"]["decryption_key"], result["keys"]["encryption_key"])
+
+            with self.assertRaises(subprocess.CalledProcessError):
+                invoke_provider(
+                    copied_script, {"external_data": {"age": wrapped}}, key_proxmox, cwd=gcp_dir
+                )
 
     def test_rotation_from_classic_x25519_to_post_quantum_on_existing_metadata(self) -> None:
         """Supplying old metadata after changing .sops.yaml must return the old DEK
