@@ -5,8 +5,8 @@ platforms:
   - name: pve-dell01
     groups:
       - proxmox_hosts
-    # Pinned geerlingguy/docker-debian12-ansible (2026-12-20)
-    image: geerlingguy/docker-debian12-ansible@sha256:05173bf02b7089a89f76c12922250d06c9de88f73d267e2ff96fe01173491b53
+    # Pinned geerlingguy/docker-debian13-ansible (2026-12-22)
+    image: geerlingguy/docker-debian13-ansible@sha256:8c2ffbd54a202e5e94e391796354fc1b0d0cfa0c13ad3bc95bc1755efd653135
     pre_build_image: true
     privileged: true
     cgroupns_mode: host

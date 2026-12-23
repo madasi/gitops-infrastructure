@@ -61,7 +61,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | `Sys.PowerMgmt` | Allows OpenTofu to shut down or reboot physical Proxmox hypervisors (enforced fail-fast by role assertion) | Never |
 | `Sys.AccessNetwork` | Allows mutating Proxmox host bridges, NICs, and host firewall configuration | Only if Proxmox host networking is ever moved from Ansible/manual setup into OpenTofu with an explicit ADR |
 | `Sys.Syslog`, `Sys.Incoming`, `Mapping.Modify` | Unneeded host log access, cluster migration ingress, and PCI/USB passthrough mapping changes | Revisit `Mapping.Modify` only if automated GPU/USB passthrough mappings are introduced via OpenTofu |
-| `VM.GuestAgent.Unrestricted`, `VM.GuestAgent.FileRead`, `VM.GuestAgent.FileWrite`, `VM.GuestAgent.FileSystemMgmt` | Allows executing arbitrary commands or reading/writing arbitrary files inside guest VMs via the QEMU guest agent (`VM.GuestAgent.Unrestricted` is enforced fail-fast by role assertion) | Never for routine OpenTofu provisioning (Ansible over SSH owns guest OS configuration) |
+| `VM.GuestAgent.Unrestricted`, `VM.GuestAgent.FileRead`, `VM.GuestAgent.FileWrite`, `VM.GuestAgent.FileSystemMgmt` | Allows executing arbitrary commands or reading/writing arbitrary files inside guest VMs via the QEMU guest agent (all four are enforced fail-fast by role assertion) | Never for routine OpenTofu provisioning (Ansible over SSH owns guest OS configuration) |
 
 ---
 
