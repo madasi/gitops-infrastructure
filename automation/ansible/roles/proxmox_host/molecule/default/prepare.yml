@@ -102,7 +102,7 @@
           }
         mode: '0644'
 
-    - name: Seed stateful mock pveam CLI with both amd64 and arm64 Debian 13 templates
+    - name: Seed stateful mock pveam CLI with both amd64 and arm64 Debian templates
       ansible.builtin.copy:
         dest: /usr/local/bin/mock-pveam
         mode: '0755'
@@ -117,6 +117,7 @@
             available)
               printf '%s\n' \
                 "system          debian-12-standard_12.12-1_amd64.tar.zst" \
+                "system          debian-12-standard_12.12-1_arm64.tar.zst" \
                 "system          debian-13-standard_13.6-1_amd64.tar.zst" \
                 "system          debian-13-standard_13.6-1_arm64.tar.zst"
               ;;

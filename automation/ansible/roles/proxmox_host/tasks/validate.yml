@@ -29,6 +29,7 @@
   ansible.builtin.command: "{{ proxmox_host_pveversion_path }}"
   register: proxmox_host_pveversion_output
   changed_when: false
+  check_mode: false
 
 - name: Assert target host is running supported Proxmox VE major version
   ansible.builtin.assert:

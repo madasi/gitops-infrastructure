@@ -173,10 +173,10 @@
         src: /var/tmp/mock-pveam-installed.txt
       register: proxmox_host_verify_pveam_state_first
 
-    - name: Assert amd64 Debian 13 template was downloaded and arm64 was ignored
+    - name: Assert amd64 Debian 12 template was downloaded and arm64 was ignored
       ansible.builtin.assert:
         that:
-          - "'local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst' in (proxmox_host_verify_pveam_state_first.content | b64decode)"
+          - "'local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst' in (proxmox_host_verify_pveam_state_first.content | b64decode)"
           - "'arm64' not in (proxmox_host_verify_pveam_state_first.content | b64decode)"
           - ((proxmox_host_verify_pveam_state_first.content | b64decode).splitlines() | length) == 1
 
@@ -333,6 +333,30 @@
       ansible.builtin.file:
         path: /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
         state: absent
+
+    - name: Execute playbooks/harden-proxmox.yaml with --tags repos --check to verify check-mode version guard
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/../../../../playbooks/harden-proxmox.yaml"
+          - --tags
+          - repos
+          - --check
+          - -e
+          - >-
+            {{
+              {
+                'proxmox_host_refresh_apt_cache_on_repo_change': false,
+              } | to_json
+            }}
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      register: proxmox_host_verify_check_mode_playbook
+      changed_when: false
 
     - name: Execute playbooks/harden-proxmox.yaml with --tags access against Molecule container
       ansible.builtin.command:
