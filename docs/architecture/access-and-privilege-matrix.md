@@ -46,8 +46,8 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | `VM.Config.Memory` | `bpg/proxmox` — configure dedicated and balloon memory on VMs and LXCs | 2026-12-22 | Never while OpenTofu manages guest memory |
 | `VM.Config.Network` | `bpg/proxmox` — configure guest NICs, bridges, MACs, VLAN tags, and IP configs | 2026-12-22 | Never while OpenTofu manages guest networking |
 | `VM.Config.Options` | `bpg/proxmox` — configure `start_on_boot`, boot order, protection flags, descriptions, and tags | 2026-12-22 | Never while OpenTofu manages guest options |
+| `VM.GuestAgent.Audit` | `bpg/proxmox` — read-only QEMU guest agent queries for guest IP discovery (Proxmox VE 9 replacement for removed `VM.Monitor`) | 2026-12-22 | Guest IP discovery via QEMU guest agent is no longer used |
 | `VM.Migrate` | `bpg/proxmox` — required for certain storage/guest move operations in `bpg/proxmox` | 2026-12-22 | Confirmed unused after multi-node VM provisioning is exercised |
-| `VM.Monitor` | `bpg/proxmox` — query QEMU guest agent / monitor for guest IP discovery | 2026-12-22 | Guest IP discovery via QEMU agent is no longer used |
 | `VM.PowerMgmt` | `bpg/proxmox` — start, stop, shutdown, and reboot OpenTofu-managed VMs and LXCs | 2026-12-22 | Never while OpenTofu controls guest power state |
 
 ### Explicitly Excluded / Denied Privileges
@@ -61,6 +61,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | `Sys.PowerMgmt` | Allows OpenTofu to shut down or reboot physical Proxmox hypervisors (enforced fail-fast by role assertion) | Never |
 | `Sys.AccessNetwork` | Allows mutating Proxmox host bridges, NICs, and host firewall configuration | Only if Proxmox host networking is ever moved from Ansible/manual setup into OpenTofu with an explicit ADR |
 | `Sys.Syslog`, `Sys.Incoming`, `Mapping.Modify` | Unneeded host log access, cluster migration ingress, and PCI/USB passthrough mapping changes | Revisit `Mapping.Modify` only if automated GPU/USB passthrough mappings are introduced via OpenTofu |
+| `VM.GuestAgent.Unrestricted`, `VM.GuestAgent.FileRead`, `VM.GuestAgent.FileWrite`, `VM.GuestAgent.FileSystemMgmt` | Allows executing arbitrary commands or reading/writing arbitrary files inside guest VMs via the QEMU guest agent (`VM.GuestAgent.Unrestricted` is enforced fail-fast by role assertion) | Never for routine OpenTofu provisioning (Ansible over SSH owns guest OS configuration) |
 
 ---
 

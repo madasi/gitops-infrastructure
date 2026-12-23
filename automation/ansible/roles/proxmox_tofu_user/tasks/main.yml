@@ -12,9 +12,11 @@
       - (proxmox_tofu_user_role_privileges | length) > 0
       - "'Permissions.Modify' not in proxmox_tofu_user_role_privileges"
       - "'Sys.PowerMgmt' not in proxmox_tofu_user_role_privileges"
+      - "'VM.GuestAgent.Unrestricted' not in proxmox_tofu_user_role_privileges"
     fail_msg: >-
       proxmox_tofu_user_role_privileges must be non-empty and must not include
-      explicitly denied host-control privileges (Permissions.Modify, Sys.PowerMgmt).
+      explicitly denied high-blast-radius privileges
+      (Permissions.Modify, Sys.PowerMgmt, VM.GuestAgent.Unrestricted).
 
 - name: Verify pveum CLI is available on target host
   ansible.builtin.command:

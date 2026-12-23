@@ -1,0 +1,17 @@
+pve_dell01_api_token_id: ENC[AES256_GCM,data:/C/rSXxqOJT1V6pPzbIOz5gRBayweL/+,iv:w4MZ2sPHbEJPmSuR3OhcrG9+6YpE98jJtAqUOxB5Xvg=,tag:2t9D7QIGe8evITReQtQbHw==,type:str]
+pve_dell01_api_token_secret: ENC[AES256_GCM,data:ZDrN0G2JgzvKP7LWQ7KZKyJiJemYLZLpJ+h+6DLmaLCw2gfE,iv:q4LQ8PhHMUmHw9CkxZe8ae6cnNEZ9Ob+efh205HES8s=,tag:tlNByLkVAOjgbnH9EzUv7w==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBpNFNCMTlvTHpsZlFFdTdm
+            VzBEeGpiVFZQdXVmSnhlbUtMdlRzM0Y3YTBVCkkxZ21pVjBYK20xTWFvK1ZsdzI5
+            Nm9ERmhGa1lxTHBXWFp1Y1psNTA1MVUKLS0tIDlBUlQ3UnVENk02L0VrOWY1bktr
+            V25rTFVjMDRiQWNXNEJzcURsTDYwelUK5l8h1qrxi64BUP0d4MgrxOYuUnhtKUGM
+            lYrekdDAhPuUTrKdn8NLAS1RevmBGfLLLAuEVxuH//XUXcql6ApVWA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1e0xfshjxca704mc86697yr76qe4wqma0qzm9vlnw9n3vr5rxxvasmxh6z4
+    lastmodified: "2026-12-23T03:22:42Z"
+    mac: ENC[AES256_GCM,data:JlNL1Nb/97Yh8kYMXh0wf1JlrjgkD22EyATGUUmZ8Q0pKBX9jwzuzFj1jSSlHVH0p0ThwqGSzrJ9bH3vB0J7NACyjogoYhj6jzna7AjPreq21uqidcz5MSeTpum8n3+mL2/uDhW1rcXHTUvhanSQQZOhpCun1qZCg7BClxXzqIk=,iv:FdJ204lgKUsxzjB1MvQ4zvSKmobG44KgSJhYefMvwUs=,tag:7U4/pqAzCpCOZ5ldydC1RQ==,type:str]
+    unencrypted_suffix: _unencrypted
+    version: 3.13.3

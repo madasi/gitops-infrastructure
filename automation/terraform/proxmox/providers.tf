@@ -29,15 +29,15 @@ terraform {
 # Initialize the SOPS provider
 provider "sops" {}
 
-# Read the encrypted variables file from the Ansible inventory directory
-data "sops_file" "secrets" {
-  source_file = "../../ansible/inventory/group_vars/all/secrets.sops.yaml"
+# Read the automation-managed SOPS credentials written by Ansible (proxmox_tofu_user)
+data "sops_file" "generated" {
+  source_file = "../../ansible/inventory/group_vars/all/generated.sops.yaml"
 }
 
-# Configure the Proxmox provider using the decrypted SOPS data
+# Configure the Proxmox provider using the least-privilege privsep=1 API token
 provider "proxmox" {
   endpoint  = "https://192.168.1.40:8006/"
-  api_token = "${data.sops_file.secrets.data["pve_dell01_api_token_id"]}=${data.sops_file.secrets.data["pve_dell01_api_token_secret"]}"
+  api_token = "${data.sops_file.generated.data["pve_dell01_api_token_id"]}=${data.sops_file.generated.data["pve_dell01_api_token_secret"]}"
   insecure  = true # Required because the Proxmox default cert is self-signed
 
   ssh {

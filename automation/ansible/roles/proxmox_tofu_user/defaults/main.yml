@@ -51,6 +51,6 @@ proxmox_tofu_user_role_privileges:
   - VM.Config.Memory            # Why: Configure guest memory allocation
   - VM.Config.Network           # Why: Configure guest network interfaces, bridges, and VLAN tags
   - VM.Config.Options           # Why: Configure boot order, start_on_boot, descriptions, and tags
+  - VM.GuestAgent.Audit         # Why: Read-only QEMU guest agent queries for guest IP discovery in OpenTofu (PVE 9 replacement for removed VM.Monitor)
   - VM.Migrate                  # Why: Support moving guest definitions across storage/template flows
-  - VM.Monitor                  # Why: Query QEMU guest agent / monitor state for guest IP discovery
   - VM.PowerMgmt                # Why: Start, stop, shutdown, and reboot managed VMs and LXCs

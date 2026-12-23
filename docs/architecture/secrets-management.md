@@ -31,7 +31,7 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
   ```ini
   vars_plugins_enabled = host_group_vars,community.sops.sops
   ```
-* Encrypted `*.sops.yaml` files inside `automation/ansible/inventory/group_vars/all/` (`secrets.sops.yaml`, and `generated.sops.yaml` once populated by `playbooks/bootstrap-proxmox-tofu.yaml`) are decrypted transparently in memory during playbook runs using the operator's local `age` private key (`~/.config/sops/age/keys.txt`).
+* Encrypted `*.sops.yaml` files inside `automation/ansible/inventory/group_vars/all/` (`secrets.sops.yaml` and `generated.sops.yaml`) are decrypted transparently in memory during playbook runs using the operator's local `age` private key (`~/.config/sops/age/keys.txt`).
 * All tasks handling secrets or API tokens enforce `no_log: true` and never output secret values via `debug`.
 
 ### OpenTofu (`automation/terraform/`)
@@ -57,7 +57,7 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
    Record the new `age1...` public recipient printed by `age-keygen`.
 2. **Stage both private keys locally:** Append the new private identity line from `keys-new.txt` (classic or post-quantum) into `~/.config/sops/age/keys.txt` (`chmod 600 ~/.config/sops/age/keys.txt`) so SOPS and OpenTofu can decrypt with the old private key during transition.
 3. **Update `.sops.yaml` to the new public recipient:** Replace the old `age1...` public key in `.sops.yaml` with the new `age1...` public key on a feature branch (`chore/rotate-age-key`).
-4. **Re-encrypt all SOPS files:** Run `sops updatekeys <file>` on every `*.sops.yaml` file in the repository (`secrets.sops.yaml`, plus `generated.sops.yaml` once introduced). SOPS decrypts using the old private key in `keys.txt` and re-encrypts exclusively for the new recipient in `.sops.yaml`.
+4. **Re-encrypt all SOPS files:** Run `sops updatekeys <file>` on every `*.sops.yaml` file in the repository (`secrets.sops.yaml` and `generated.sops.yaml`). SOPS decrypts using the old private key in `keys.txt` and re-encrypts exclusively for the new recipient in `.sops.yaml`.
 5. **Re-encrypt OpenTofu state:** Run `tofu refresh` (or `tofu apply`) inside `automation/terraform/proxmox/`. OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key in `keys.txt` and mints a fresh DEK wrapped for the new recipient in `.sops.yaml`.
 6. **Verify before merging or retiring the old key:** Confirm `sops -d <file> > /dev/null` and `python3 scripts/check_sops_ciphertext.py` succeed. In `automation/terraform/proxmox/`, verify the saved state decrypts with only the new key:
    ```bash
