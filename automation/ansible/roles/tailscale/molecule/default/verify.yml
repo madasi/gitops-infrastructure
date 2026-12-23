@@ -237,7 +237,7 @@
         tailscale_install_enabled: false
         tailscale_manage_service: false
         tailscale_binary: /usr/local/bin/mock-tailscale
-        tailscale_authkey: tskey-auth-molecule-tag-reconcile
+        tailscale_authkey: molecule-tag-reconcile-fixture
         tailscale_authkey_expires: ""
         tailscale_sysctl_apply: false
 
@@ -264,7 +264,7 @@
             tailscale_install_enabled: false
             tailscale_manage_service: false
             tailscale_binary: /usr/local/bin/mock-tailscale
-            tailscale_authkey: tskey-auth-molecule-tag-clear
+            tailscale_authkey: molecule-tag-clear-fixture
             tailscale_authkey_expires: ""
             tailscale_advertise_tags: []
             tailscale_sysctl_apply: false

@@ -4,7 +4,7 @@
   vars:
     tailscale_manage_service: false
     tailscale_binary: /usr/local/bin/mock-tailscale
-    tailscale_authkey: tskey-auth-molecule-dummy-0000
+    tailscale_authkey: molecule-dummy-auth-fixture
     tailscale_authkey_expires: "2099-12-31"
     tailscale_sysctl_apply: false
   roles:

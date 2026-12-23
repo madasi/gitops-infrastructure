@@ -6,6 +6,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -237,3 +241,47 @@ jobs:
 
       - name: Run script unit tests
         run: python -m unittest discover -s scripts/tests -v
+
+  required-checks:
+    name: Required CI Checks Passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - secret-scanning
+      - yaml-lint
+      - opentofu-lint
+      - ansible-validation
+      - molecule-test
+      - sops-ciphertext-check
+    steps:
+      - name: Verify all upstream validation jobs succeeded
+        shell: bash
+        env:
+          SECRET_SCANNING: ${{ needs.secret-scanning.result }}
+          YAML_LINT: ${{ needs.yaml-lint.result }}
+          OPENTOFU_LINT: ${{ needs.opentofu-lint.result }}
+          ANSIBLE_VALIDATION: ${{ needs.ansible-validation.result }}
+          MOLECULE_TEST: ${{ needs.molecule-test.result }}
+          SOPS_CIPHERTEXT_CHECK: ${{ needs.sops-ciphertext-check.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for entry in \
+            "secret-scanning:${SECRET_SCANNING}" \
+            "yaml-lint:${YAML_LINT}" \
+            "opentofu-lint:${OPENTOFU_LINT}" \
+            "ansible-validation:${ANSIBLE_VALIDATION}" \
+            "molecule-test:${MOLECULE_TEST}" \
+            "sops-ciphertext-check:${SOPS_CIPHERTEXT_CHECK}"; do
+            job="${entry%%:*}"
+            result="${entry#*:}"
+            echo "${job}: ${result}"
+            if [ "${result}" != "success" ]; then
+              failed=1
+            fi
+          done
+          if [ "${failed}" -ne 0 ]; then
+            echo "One or more required CI checks did not succeed." >&2
+            exit 1
+          fi
