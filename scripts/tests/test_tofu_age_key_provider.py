@@ -72,7 +72,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
             (root / ".sops.yaml").write_text(
                 f"creation_rules:\n"
                 f"  # retired old key: {retired}\n"
-                f"  - path_regex: .*\\.sops\\.yaml$\n"
+                f"  - path_regex: terraform\\.tfstate$\n"
                 f"    # age: '{retired}'\n"
                 f"    age: '{active}'\n",
                 encoding="utf-8",
@@ -99,6 +99,21 @@ class KeyProviderRecipientTests(unittest.TestCase):
             recipients = mod.get_age_recipients(root)
 
         self.assertEqual(recipients, [state_key])
+
+    def test_single_unrelated_rule_fails_closed(self) -> None:
+        mod = load_key_provider_module()
+        sops_only_key = "age1" + "k" * 58
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  - path_regex: .*\\.sops\\.yaml$\n"
+                f"    age: '{sops_only_key}'\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "matches OpenTofu state path"):
+                mod.get_age_recipients(root)
 
     def test_multi_rule_fails_closed_when_no_rule_matches_state_path(self) -> None:
         mod = load_key_provider_module()
@@ -161,10 +176,10 @@ class KeyProviderRecipientTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".sops.yaml").write_text(
-                "creation_rules:\n  - path_regex: .*\\.sops\\.yaml$\n",
+                "creation_rules:\n  - path_regex: terraform\\.tfstate$\n",
                 encoding="utf-8",
             )
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, "No valid age1"):
                 mod.get_age_recipients(root)
 
 

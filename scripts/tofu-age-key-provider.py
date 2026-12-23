@@ -8,11 +8,10 @@ Recipient selection policy (fail closed):
 - Never falls back to deriving recipients from local private keys in `keys.txt`.
 - Rejects `key_groups` and `shamir_threshold` because `age -r` cannot enforce
   SOPS threshold cryptography.
-- When `.sops.yaml` defines a single `creation_rules` entry, uses that rule's
-  `age` recipients as the repository-wide default.
-- When `.sops.yaml` defines multiple `creation_rules` entries, selects only the
-  first rule whose `path_regex` matches the target OpenTofu state path (or an
-  explicit catch-all rule without `path_regex`), and fails closed if none match.
+- Selects only the first `creation_rules` entry whose `path_regex` matches the
+  invoking OpenTofu module's relative `terraform.tfstate` path (or an explicit
+  catch-all rule without `path_regex`), regardless of rule count, and fails
+  closed if none match.
 """
 
 from __future__ import annotations
@@ -76,12 +75,8 @@ def _select_state_rule(
         if not isinstance(rule, dict):
             raise RuntimeError(f"{sops_config} creation_rules[{idx}] must be a mapping.")
 
-    # Single-rule .sops.yaml acts as the unambiguous repository-wide recipient rule.
-    if len(creation_rules) == 1:
-        return 0, creation_rules[0]
-
-    # Multi-rule .sops.yaml must match the state path explicitly (SOPS first-match order);
-    # never merge unrelated creation rules into a single recipient list.
+    # Always match the target OpenTofu state path in SOPS first-match order
+    # regardless of rule count; never merge unrelated rules or bypass path_regex.
     for idx, rule in enumerate(creation_rules):
         path_regex = rule.get("path_regex")
         if path_regex is None or path_regex == "":
@@ -99,9 +94,9 @@ def _select_state_rule(
             ) from exc
 
     raise RuntimeError(
-        f"{sops_config} defines multiple creation_rules, but none match OpenTofu state path "
+        f"No creation_rules entry in {sops_config} matches OpenTofu state path "
         f"{state_path!r}. Add an explicit creation_rules entry with a path_regex matching "
-        f"terraform.tfstate rather than merging unrelated SOPS rules."
+        f"terraform.tfstate (or a catch-all rule without path_regex)."
     )
 
 
