@@ -43,7 +43,7 @@
               - "'gpgcheck = 1' in (tailscale_verify_dnf_repo.content | b64decode) or 'gpgcheck=1' in (tailscale_verify_dnf_repo.content | b64decode)"
               - "'repo_gpgcheck = 1' in (tailscale_verify_dnf_repo.content | b64decode) or 'repo_gpgcheck=1' in (tailscale_verify_dnf_repo.content | b64decode)"
 
-    - name: Verify IPv4 and IPv6 forwarding sysctl drop-in on subnet router (debian-12)
+    - name: Verify IPv4 and IPv6 forwarding sysctl drop-in on subnet router (debian-13)
       when: (tailscale_advertise_routes | default([])) | length > 0
       block:
         - name: Read /etc/sysctl.d/99-tailscale.conf
@@ -280,7 +280,7 @@
               - "'force-reauth' in (ansible_failed_result.msg | default(''))"
 
     - name: Verify demoting subnet router and follow-up opt-in forwarding disable
-      when: inventory_hostname == 'debian-12'
+      when: inventory_hostname == 'debian-13'
       block:
         - name: First demote subnet router with default setting (removes drop-in, leaves live forwarding alone)
           ansible.builtin.include_role:

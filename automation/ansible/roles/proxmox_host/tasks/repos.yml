@@ -2,14 +2,30 @@
 - name: Validate Proxmox VE target host before modifying APT repositories
   ansible.builtin.import_tasks: validate.yml
 
-- name: Remove Proxmox Enterprise APT repository files
+- name: Check that Proxmox APT archive keyring exists before configuring deb822 sources
+  ansible.builtin.stat:
+    path: "{{ proxmox_host_keyring_path }}"
+  register: proxmox_host_keyring_stat
+  when: proxmox_host_configure_no_subscription_repos | bool
+
+- name: Assert Proxmox APT archive keyring is present
+  ansible.builtin.assert:
+    that:
+      - proxmox_host_keyring_stat.stat.exists
+    fail_msg: >-
+      Proxmox APT keyring {{ proxmox_host_keyring_path }} not found; refusing to write
+      deb822 .sources files that would fail signature verification.
+  when: proxmox_host_configure_no_subscription_repos | bool
+
+- name: Remove Proxmox Enterprise and legacy .list APT repository files
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
   loop:
     - /etc/apt/sources.list.d/pve-enterprise.list
     - /etc/apt/sources.list.d/pve-enterprise.sources
-    - /etc/apt/sources.list.d/ceph.sources
+    - /etc/apt/sources.list.d/pve-no-subscription.list
+    - /etc/apt/sources.list.d/ceph.list
   register: proxmox_host_enterprise_files_removed
   when: proxmox_host_configure_no_subscription_repos | bool
 
@@ -29,22 +45,30 @@
     - proxmox_host_configure_no_subscription_repos | bool
     - proxmox_host_apt_sources_list.stat.exists
 
-- name: Configure Proxmox No-Subscription APT repository
+- name: Configure Proxmox No-Subscription deb822 APT repository
   ansible.builtin.copy:
-    dest: /etc/apt/sources.list.d/pve-no-subscription.list
+    dest: /etc/apt/sources.list.d/proxmox.sources
     content: |
-      deb http://download.proxmox.com/debian/pve {{ proxmox_host_debian_codename }} pve-no-subscription
+      Types: deb
+      URIs: http://download.proxmox.com/debian/pve
+      Suites: {{ proxmox_host_debian_codename }}
+      Components: pve-no-subscription
+      Signed-By: {{ proxmox_host_keyring_path }}
     owner: root
     group: root
     mode: '0644'
   register: proxmox_host_pve_nosub_repo
   when: proxmox_host_configure_no_subscription_repos | bool
 
-- name: Configure Proxmox Ceph No-Subscription APT repository
+- name: Configure Proxmox Ceph No-Subscription deb822 APT repository
   ansible.builtin.copy:
-    dest: /etc/apt/sources.list.d/ceph.list
+    dest: /etc/apt/sources.list.d/ceph.sources
     content: |
-      deb http://download.proxmox.com/debian/{{ proxmox_host_ceph_release }} {{ proxmox_host_debian_codename }} no-subscription
+      Types: deb
+      URIs: http://download.proxmox.com/debian/{{ proxmox_host_ceph_release }}
+      Suites: {{ proxmox_host_debian_codename }}
+      Components: no-subscription
+      Signed-By: {{ proxmox_host_keyring_path }}
     owner: root
     group: root
     mode: '0644'

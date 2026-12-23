@@ -13,16 +13,17 @@
           - "'HandleLidSwitch=ignore' in (proxmox_host_verify_lid_dropin.content | b64decode)"
           - "'HandleLidSwitchExternalPower=ignore' in (proxmox_host_verify_lid_dropin.content | b64decode)"
 
-    - name: Check that Enterprise repository files were removed
+    - name: Check that Enterprise and legacy .list repository files were removed
       ansible.builtin.stat:
         path: "{{ item }}"
       loop:
         - /etc/apt/sources.list.d/pve-enterprise.list
         - /etc/apt/sources.list.d/pve-enterprise.sources
-        - /etc/apt/sources.list.d/ceph.sources
+        - /etc/apt/sources.list.d/pve-no-subscription.list
+        - /etc/apt/sources.list.d/ceph.list
       register: proxmox_host_verify_enterprise_files
 
-    - name: Assert all Enterprise repository files are absent
+    - name: Assert all Enterprise and legacy .list repository files are absent
       ansible.builtin.assert:
         that:
           - not item.stat.exists
@@ -38,19 +39,31 @@
         that:
           - "'enterprise.proxmox.com' not in (proxmox_host_verify_sources_list.content | b64decode)"
 
-    - name: Read Proxmox and Ceph No-Subscription repository files
+    - name: Read Proxmox and Ceph No-Subscription deb822 repository files
       ansible.builtin.slurp:
         src: "{{ item }}"
       loop:
-        - /etc/apt/sources.list.d/pve-no-subscription.list
-        - /etc/apt/sources.list.d/ceph.list
+        - /etc/apt/sources.list.d/proxmox.sources
+        - /etc/apt/sources.list.d/ceph.sources
       register: proxmox_host_verify_nosub_repos
 
-    - name: Assert No-Subscription repositories are configured
+    - name: Assert Proxmox VE 9 deb822 No-Subscription repositories are configured cleanly
       ansible.builtin.assert:
         that:
-          - "'pve-no-subscription' in (proxmox_host_verify_nosub_repos.results[0].content | b64decode)"
-          - "'ceph-squid bookworm no-subscription' in (proxmox_host_verify_nosub_repos.results[1].content | b64decode)"
+          - "'URIs: http://download.proxmox.com/debian/pve' in proxmox_host_verify_pve_sources"
+          - "'Suites: trixie' in proxmox_host_verify_pve_sources"
+          - "'Components: pve-no-subscription' in proxmox_host_verify_pve_sources"
+          - "'Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg' in proxmox_host_verify_pve_sources"
+          - "'bookworm' not in proxmox_host_verify_pve_sources"
+          - "'URIs: http://download.proxmox.com/debian/ceph-squid' in proxmox_host_verify_ceph_sources"
+          - "'Suites: trixie' in proxmox_host_verify_ceph_sources"
+          - "'Components: no-subscription' in proxmox_host_verify_ceph_sources"
+          - "'Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg' in proxmox_host_verify_ceph_sources"
+          - "'enterprise.proxmox.com' not in proxmox_host_verify_ceph_sources"
+          - "'bookworm' not in proxmox_host_verify_ceph_sources"
+      vars:
+        proxmox_host_verify_pve_sources: "{{ proxmox_host_verify_nosub_repos.results[0].content | b64decode }}"
+        proxmox_host_verify_ceph_sources: "{{ proxmox_host_verify_nosub_repos.results[1].content | b64decode }}"
 
     - name: Check nag removal script permissions
       ansible.builtin.stat:
@@ -145,38 +158,80 @@
           - (proxmox_host_verify_apt_hook_rerun.stdout | trim) == 'already-patched'
           - ((proxmox_host_verify_restart_log_final.content | b64decode).splitlines() | length) == 2
 
+    - name: Verify pveam LXC template sync filters by amd64 architecture and ignores arm64
+      ansible.builtin.include_role:
+        name: proxmox_host
+      vars:
+        proxmox_host_refresh_apt_cache_on_repo_change: false
+        proxmox_host_run_apt_upgrade: false
+        proxmox_host_packages: []
+        proxmox_host_manage_lxc_templates: true
+        proxmox_host_pveam_path: /usr/local/bin/mock-pveam
+
+    - name: Read mock pveam installed template state after first sync
+      ansible.builtin.slurp:
+        src: /var/tmp/mock-pveam-installed.txt
+      register: proxmox_host_verify_pveam_state_first
+
+    - name: Assert amd64 Debian 12 template was downloaded and arm64 was ignored
+      ansible.builtin.assert:
+        that:
+          - "'local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst' in (proxmox_host_verify_pveam_state_first.content | b64decode)"
+          - "'arm64' not in (proxmox_host_verify_pveam_state_first.content | b64decode)"
+          - ((proxmox_host_verify_pveam_state_first.content | b64decode).splitlines() | length) == 1
+
+    - name: Re-run pveam LXC template sync to verify idempotence when template already exists
+      ansible.builtin.include_role:
+        name: proxmox_host
+      vars:
+        proxmox_host_refresh_apt_cache_on_repo_change: false
+        proxmox_host_run_apt_upgrade: false
+        proxmox_host_packages: []
+        proxmox_host_manage_lxc_templates: true
+        proxmox_host_pveam_path: /usr/local/bin/mock-pveam
+
+    - name: Read mock pveam installed template state after second sync
+      ansible.builtin.slurp:
+        src: /var/tmp/mock-pveam-installed.txt
+      register: proxmox_host_verify_pveam_state_second
+
+    - name: Assert repeat pveam sync did not re-download existing amd64 template
+      ansible.builtin.assert:
+        that:
+          - ((proxmox_host_verify_pveam_state_second.content | b64decode).splitlines() | length) == 1
+
     - name: Seed sentinel Enterprise repository file for negative version-guard tests
       ansible.builtin.copy:
-        dest: /etc/apt/sources.list.d/pve-enterprise.list
+        dest: /etc/apt/sources.list.d/pve-enterprise.sources
         content: "sentinel\n"
         mode: '0644'
 
-    - name: Seed synthetic Proxmox VE 7 pveversion binary for negative test
+    - name: Seed synthetic Proxmox VE 8 pveversion binary for negative test
       ansible.builtin.copy:
-        dest: /usr/local/bin/fake-pveversion-7
+        dest: /usr/local/bin/fake-pveversion-8
         content: |
           #!/bin/sh
-          printf '%s\n' 'pve-manager/7.4-1/molecule (running kernel: 5.15.107-2-pve)'
+          printf '%s\n' 'pve-manager/8.3.1/molecule (running kernel: 6.8.12-4-pve)'
         mode: '0755'
 
-    - name: Verify role rejects unsupported Proxmox VE 7.x before touching repositories
+    - name: Verify role rejects EOL Proxmox VE 8.x before touching repositories
       block:
-        - name: Invoke proxmox_host against synthetic Proxmox VE 7 binary
+        - name: Invoke proxmox_host against synthetic Proxmox VE 8 binary
           ansible.builtin.include_role:
             name: proxmox_host
           vars:
-            proxmox_host_pveversion_path: /usr/local/bin/fake-pveversion-7
+            proxmox_host_pveversion_path: /usr/local/bin/fake-pveversion-8
             proxmox_host_run_apt_upgrade: false
             proxmox_host_packages: []
             proxmox_host_manage_lxc_templates: false
 
-        - name: Record unexpected pass for Proxmox VE 7 negative test
+        - name: Record unexpected pass for Proxmox VE 8 negative test
           ansible.builtin.set_fact:
-            proxmox_host_verify_neg_pve7_blocked: false
+            proxmox_host_verify_neg_pve8_blocked: false
       rescue:
-        - name: Record expected guard failure for Proxmox VE 7 negative test
+        - name: Record expected guard failure for Proxmox VE 8 negative test
           ansible.builtin.set_fact:
-            proxmox_host_verify_neg_pve7_blocked: true
+            proxmox_host_verify_neg_pve8_blocked: true
 
     - name: Verify role rejects non-Proxmox host missing pveversion before touching repositories
       block:
@@ -199,12 +254,12 @@
 
     - name: Verify role rejects mismatched Debian release before touching repositories
       block:
-        - name: Invoke proxmox_host expecting unsupported Debian release
+        - name: Invoke proxmox_host expecting mismatched Debian release
           ansible.builtin.include_role:
             name: proxmox_host
           vars:
-            proxmox_host_debian_major_version: "13"
-            proxmox_host_debian_codename: trixie
+            proxmox_host_debian_major_version: "12"
+            proxmox_host_debian_codename: bookworm
             proxmox_host_run_apt_upgrade: false
             proxmox_host_packages: []
             proxmox_host_manage_lxc_templates: false
@@ -217,17 +272,36 @@
           ansible.builtin.set_fact:
             proxmox_host_verify_neg_debian_blocked: true
 
+    - name: Verify repo preflight rejects missing Proxmox keyring before touching repositories
+      block:
+        - name: Invoke proxmox_host repos with missing keyring path
+          ansible.builtin.include_role:
+            name: proxmox_host
+            tasks_from: repos.yml
+          vars:
+            proxmox_host_keyring_path: /usr/share/keyrings/missing-proxmox-keyring.gpg
+            proxmox_host_refresh_apt_cache_on_repo_change: false
+
+        - name: Record unexpected pass for missing keyring negative test
+          ansible.builtin.set_fact:
+            proxmox_host_verify_neg_missing_keyring_blocked: false
+      rescue:
+        - name: Record expected guard failure for missing keyring negative test
+          ansible.builtin.set_fact:
+            proxmox_host_verify_neg_missing_keyring_blocked: true
+
     - name: Check sentinel Enterprise repository file after negative guard tests
       ansible.builtin.stat:
-        path: /etc/apt/sources.list.d/pve-enterprise.list
+        path: /etc/apt/sources.list.d/pve-enterprise.sources
       register: proxmox_host_verify_sentinel_after_neg
 
-    - name: Assert all unsupported-version checks aborted before modifying repositories
+    - name: Assert all unsupported-version and keyring checks aborted before modifying repositories
       ansible.builtin.assert:
         that:
-          - proxmox_host_verify_neg_pve7_blocked | default(false)
+          - proxmox_host_verify_neg_pve8_blocked | default(false)
           - proxmox_host_verify_neg_missing_pve_blocked | default(false)
           - proxmox_host_verify_neg_debian_blocked | default(false)
+          - proxmox_host_verify_neg_missing_keyring_blocked | default(false)
           - proxmox_host_verify_sentinel_after_neg.stat.exists
 
     - name: Verify standalone repo preflight entry point cleans up Enterprise repo sentinel
@@ -239,7 +313,7 @@
 
     - name: Check sentinel Enterprise repository file after standalone repo preflight
       ansible.builtin.stat:
-        path: /etc/apt/sources.list.d/pve-enterprise.list
+        path: /etc/apt/sources.list.d/pve-enterprise.sources
       register: proxmox_host_verify_sentinel_after_preflight
 
     - name: Assert standalone repo preflight removed sentinel and recorded preflight facts
@@ -251,7 +325,7 @@
 
     - name: Seed sentinel Enterprise repository file for --tags access playbook test
       ansible.builtin.copy:
-        dest: /etc/apt/sources.list.d/pve-enterprise.list
+        dest: /etc/apt/sources.list.d/pve-enterprise.sources
         content: "sentinel-tagged-run\n"
         mode: '0644'
 
@@ -259,6 +333,30 @@
       ansible.builtin.file:
         path: /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
         state: absent
+
+    - name: Execute playbooks/harden-proxmox.yaml with --tags repos --check to verify check-mode version guard
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/../../../../playbooks/harden-proxmox.yaml"
+          - --tags
+          - repos
+          - --check
+          - -e
+          - >-
+            {{
+              {
+                'proxmox_host_refresh_apt_cache_on_repo_change': false,
+              } | to_json
+            }}
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      register: proxmox_host_verify_check_mode_playbook
+      changed_when: false
 
     - name: Execute playbooks/harden-proxmox.yaml with --tags access against Molecule container
       ansible.builtin.command:
@@ -290,7 +388,7 @@
       ansible.builtin.stat:
         path: "{{ item }}"
       loop:
-        - /etc/apt/sources.list.d/pve-enterprise.list
+        - /etc/apt/sources.list.d/pve-enterprise.sources
         - /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
         - /etc/ssh/sshd_config.d/10-admin-access-hardening.conf
       register: proxmox_host_verify_tagged_state
@@ -312,13 +410,13 @@
         that:
           - proxmox_host_verify_marker_before_recovery.stat.exists
 
-    - name: Temporarily remove unsigned Proxmox repo files so live APT refresh recovery test uses Debian repos
+    - name: Temporarily remove Proxmox deb822 repo files so live APT refresh recovery test uses Debian repos
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
       loop:
-        - /etc/apt/sources.list.d/pve-no-subscription.list
-        - /etc/apt/sources.list.d/ceph.list
+        - /etc/apt/sources.list.d/proxmox.sources
+        - /etc/apt/sources.list.d/ceph.sources
 
     - name: Reset play-local repo change fact to simulate a follow-up run with unchanged sources
       ansible.builtin.set_fact:
@@ -347,4 +445,5 @@
         path: "{{ item }}"
         state: absent
       loop:
-        - /usr/local/bin/fake-pveversion-7
+        - /usr/local/bin/fake-pveversion-8
+        - /var/tmp/mock-pveam-installed.txt

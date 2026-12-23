@@ -2,7 +2,7 @@
 
 ## Hypervisor Nodes
 
-Consumer laptops repurposed as independent, standalone Proxmox VE 8.x hypervisors (see [ADR 0010](../adr/0010-proxmox-standalone-nodes.md)).
+Consumer laptops repurposed as independent, standalone Proxmox VE 9.x hypervisors (see [ADR 0010](../adr/0010-proxmox-standalone-nodes.md)).
 
 | Hostname | Role | Make / Model | CPU | RAM | Storage | Management IP | Primary MAC | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -13,7 +13,7 @@ Consumer laptops repurposed as independent, standalone Proxmox VE 8.x hypervisor
 ### Physical & BIOS Hardening Checklist (Per Node)
 * **Battery Safety:** External removable battery pack removed on the Dell Inspiron 3542 laptops (`pve-dell01`, `pve-dell02`) to eliminate thermal swelling risk under 24/7 AC operation.
 * **BIOS Settings:** Intel Virtualization Technology (`VT-x` / `VT-d`) enabled; **AC Recovery / Power After AC Loss** set to `Power On` for unattended recovery after power flickers; discrete GPU disabled in BIOS on `pve-acer` to lower thermal load.
-* **Host OS Baseline:** Proxmox VE 8.x installed on `ext4` (avoiding ZFS ARC RAM overhead on 8 GB hosts), with `HandleLidSwitch=ignore` and `HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf`.
+* **Host OS Baseline:** Proxmox VE 9.x (Debian 13 `trixie`) installed on `ext4` (avoiding ZFS ARC RAM overhead on 8 GB hosts), with `HandleLidSwitch=ignore` and `HandleLidSwitchExternalPower=ignore` configured via `/etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf`.
 
 ## Management Workstations
 

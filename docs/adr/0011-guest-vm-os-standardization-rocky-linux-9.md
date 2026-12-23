@@ -17,3 +17,6 @@ We will standardize all Proxmox VE **guest virtual machines** (`k8s-cp01`, `k8s-
 * **Positive:** Builds direct operational fluency in RHEL-compatible systems, SELinux troubleshooting, and `firewalld` zone/port rules alongside Kubernetes administration.
 * **Positive:** Aligns repository automation (Ansible roles, OpenTofu cloud-init templates) with enterprise Linux standards expected in senior infrastructure and platform engineering roles.
 * **Negative:** Introduces a deliberate OS split between Proxmox hypervisor/LXC management (`apt`/Debian) and guest VM configuration (`dnf`/Rocky Linux 9), requiring OS-scoped Ansible roles.
+
+## Amendments
+* **2026-12-22 — Hypervisor OS updated to Proxmox VE 9.x (Debian 13 `trixie`):** Proxmox VE 8 reached end-of-life in August 2026, and live hypervisor hosts run **Proxmox VE 9.x on Debian 13 (`trixie`)** (with Debian 13 targeted for new Debian LXC templates). The core decision of this ADR—standardizing all Proxmox guest virtual machines on **Rocky Linux 9**—remains unchanged.

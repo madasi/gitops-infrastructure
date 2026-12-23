@@ -16,9 +16,9 @@ Core infrastructure nodes are assigned static IP addresses in `192.168.1.0/26` (
 
 | Hostname | Role | Host / Guest Type | IP Address | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `pve-dell01` | Proxmox Host (Control Plane Host) | Bare Metal (PVE 8.x) | `192.168.1.40` | Active |
-| `pve-acer` | Proxmox Host (Heavy Compute Host) | Bare Metal (PVE 8.x) | `192.168.1.41` | Planned |
-| `pve-dell02` | Proxmox Host (Secondary Worker Host) | Bare Metal (PVE 8.x) | `192.168.1.42` | Planned |
+| `pve-dell01` | Proxmox Host (Control Plane Host) | Bare Metal (PVE 9.x) | `192.168.1.40` | Active |
+| `pve-acer` | Proxmox Host (Heavy Compute Host) | Bare Metal (PVE 9.x) | `192.168.1.41` | Planned |
+| `pve-dell02` | Proxmox Host (Secondary Worker Host) | Bare Metal (PVE 9.x) | `192.168.1.42` | Planned |
 | `pangolin-client` | Reverse Tunnel Connector (Newt) | LXC on `pve-acer` | `192.168.1.46` | Planned |
 | `k8s-cp01` | Kubernetes Control Plane (Dedicated) | Rocky Linux 9 VM (`pve-dell01`) | `192.168.1.50` | Planned |
 | `k8s-node01` | Kubernetes Worker 01 | Rocky Linux 9 VM (`pve-acer`) | `192.168.1.51` | Planned |
@@ -28,5 +28,5 @@ Core infrastructure nodes are assigned static IP addresses in `192.168.1.0/26` (
 
 ## Out-of-Band & Ingress Routing
 * **Public Ingress (`*.madasi.com`):** External HTTPS traffic routes through a GCP Free Tier (`e2-micro`) instance running Pangolin, tunneling via outbound WireGuard into the internal Kubernetes ingress layer with zero open residential ports.
-* **Administrative Mesh & Subnet Routing:** Tailscale runs directly on `pve-dell01` (advertising `192.168.1.0/24` with IPv4 forwarding enabled) and planned hypervisor nodes, bypassing Kubernetes networking for out-of-band SSH/web management.
+* **Administrative Mesh & Subnet Routing:** Tailscale runs directly on `pve-dell01` (advertising `192.168.1.0/24` with IPv4 and IPv6 forwarding enabled) and planned hypervisor nodes, bypassing Kubernetes networking for out-of-band SSH/web management.
 * **Mobile DNS:** Technitium (`192.168.1.53`) is configured as the Tailscale global nameserver with **Override Local DNS** enabled, providing ad-blocking and `*.inside.madasi.com` resolution over cellular networks.

@@ -57,7 +57,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | `Administrator` role | Grants unrestricted hypervisor control, user creation, host reboot, and permission escalation; actively revoked by `proxmox_tofu_user` | Never for routine automation |
 | `--privsep 0` | Disables API token privilege separation, silently granting the token all user privileges even if token ACLs are narrowed | Never; `--privsep 1` is mandatory |
 | `Permissions.Modify` | Allows the token to grant itself `Administrator` or edit arbitrary ACLs (enforced fail-fast by role assertion) | Never |
-| `User.Modify`, `Realm.Allocate`, `Realm.AllocateUser`, `Group.Allocate` | Allows creating backdoor Proxmox users/tokens or altering PAM/PVE authentication realms | Never (Ansible over SSH owns `pveum` identity management) |
+| `User.Modify`, `Realm.Allocate`, `Realm.AllocateUser`, `Group.Allocate` | Allows creating backdoor Proxmox users/tokens or altering PAM/PVE authentication realms (all four are enforced fail-fast by role assertion) | Never (Ansible over SSH owns `pveum` identity management) |
 | `Sys.PowerMgmt` | Allows OpenTofu to shut down or reboot physical Proxmox hypervisors (enforced fail-fast by role assertion) | Never |
 | `Sys.AccessNetwork` | Allows mutating Proxmox host bridges, NICs, and host firewall configuration | Only if Proxmox host networking is ever moved from Ansible/manual setup into OpenTofu with an explicit ADR |
 | `Sys.Syslog`, `Sys.Incoming`, `Mapping.Modify` | Unneeded host log access, cluster migration ingress, and PCI/USB passthrough mapping changes | Revisit `Mapping.Modify` only if automated GPU/USB passthrough mappings are introduced via OpenTofu |

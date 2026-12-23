@@ -1,5 +1,5 @@
 ---
-- name: Prepare synthetic Proxmox VE 8 host, enterprise repo, and web UI fixtures
+- name: Prepare synthetic Proxmox VE 9 host, enterprise/legacy repos, web UI, and mock pveam fixtures
   hosts: all
   tasks:
     - name: Pre-install sudo and openssh-server from standard Debian repos before Proxmox repo tests
@@ -11,13 +11,19 @@
         update_cache: true
         cache_valid_time: 3600
 
-    - name: Seed synthetic Proxmox VE 8 pveversion binary for version-guard tests
+    - name: Seed synthetic Proxmox VE 9 pveversion binary for version-guard tests
       ansible.builtin.copy:
         dest: /usr/bin/pveversion
         content: |
           #!/bin/sh
-          printf '%s\n' 'pve-manager/8.3.1/molecule (running kernel: 6.8.12-4-pve)'
+          printf '%s\n' 'pve-manager/9.2.2/molecule (running kernel: 7.0.2-6-pve)'
         mode: '0755'
+
+    - name: Seed synthetic Proxmox APT archive keyring fixture for deb822 repo tests
+      ansible.builtin.copy:
+        dest: /usr/share/keyrings/proxmox-archive-keyring.gpg
+        content: "molecule-placeholder-proxmox-keyring\n"
+        mode: '0644'
 
     - name: Seed synthetic pveproxy systemd unit to verify restart behavior
       ansible.builtin.copy:
@@ -47,20 +53,37 @@
         content: ""
         mode: '0644'
 
-    - name: Seed stale Proxmox Enterprise repository files for cleanup test
+    - name: Seed stale Proxmox Enterprise and legacy Bookworm .list repository files for migration cleanup test
       ansible.builtin.copy:
-        dest: "{{ item }}"
-        content: "deb https://enterprise.proxmox.com/debian/pve bookworm pve-enterprise\n"
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
         mode: '0644'
       loop:
-        - /etc/apt/sources.list.d/pve-enterprise.list
-        - /etc/apt/sources.list.d/pve-enterprise.sources
-        - /etc/apt/sources.list.d/ceph.sources
+        - path: /etc/apt/sources.list.d/pve-enterprise.list
+          content: "deb https://enterprise.proxmox.com/debian/pve trixie pve-enterprise\n"
+        - path: /etc/apt/sources.list.d/pve-enterprise.sources
+          content: |
+            Types: deb
+            URIs: https://enterprise.proxmox.com/debian/pve
+            Suites: trixie
+            Components: pve-enterprise
+            Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+        - path: /etc/apt/sources.list.d/pve-no-subscription.list
+          content: "deb http://download.proxmox.com/debian/pve bookworm pve-no-subscription\n"
+        - path: /etc/apt/sources.list.d/ceph.list
+          content: "deb http://download.proxmox.com/debian/ceph-squid bookworm no-subscription\n"
+        - path: /etc/apt/sources.list.d/ceph.sources
+          content: |
+            Types: deb
+            URIs: https://enterprise.proxmox.com/debian/ceph-squid
+            Suites: trixie
+            Components: enterprise
+            Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
 
     - name: Seed enterprise.proxmox.com line in /etc/apt/sources.list
       ansible.builtin.lineinfile:
         path: /etc/apt/sources.list
-        line: "deb https://enterprise.proxmox.com/debian/pve bookworm pve-enterprise"
+        line: "deb https://enterprise.proxmox.com/debian/pve trixie pve-enterprise"
         create: true
         mode: '0644'
 
@@ -78,3 +101,44 @@
             Ext.Msg.show({ title: gettext('No valid subscription') });
           }
         mode: '0644'
+
+    - name: Seed stateful mock pveam CLI with both amd64 and arm64 Debian templates
+      ansible.builtin.copy:
+        dest: /usr/local/bin/mock-pveam
+        mode: '0755'
+        content: |
+          #!/bin/sh
+          set -eu
+          STATE_FILE="/var/tmp/mock-pveam-installed.txt"
+          case "${1:-}" in
+            update)
+              exit 0
+              ;;
+            available)
+              printf '%s\n' \
+                "system          debian-12-standard_12.12-1_amd64.tar.zst" \
+                "system          debian-12-standard_12.12-1_arm64.tar.zst" \
+                "system          debian-13-standard_13.6-1_amd64.tar.zst" \
+                "system          debian-13-standard_13.6-1_arm64.tar.zst"
+              ;;
+            list)
+              printf '%s\n' "NAME SIZE"
+              if [ -f "$STATE_FILE" ]; then
+                cat "$STATE_FILE"
+              fi
+              ;;
+            download)
+              storage="$2"
+              template="$3"
+              printf '%s:vztmpl/%s 120.00MB\n' "$storage" "$template" >> "$STATE_FILE"
+              ;;
+            *)
+              echo "unexpected mock-pveam args: $*" >&2
+              exit 2
+              ;;
+          esac
+
+    - name: Reset mock pveam state file before tests
+      ansible.builtin.file:
+        path: /var/tmp/mock-pveam-installed.txt
+        state: absent
