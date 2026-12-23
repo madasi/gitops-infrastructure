@@ -55,17 +55,76 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 f"creation_rules:\n  - age: '{classic},{post_quantum}'\n",
                 encoding="utf-8",
             )
-            recipients = mod.get_age_recipients(root, root / "missing.txt")
+            recipients = mod.get_age_recipients(root)
 
         self.assertEqual(recipients, sorted([classic, post_quantum]))
+
+    def test_ignores_commented_out_recipients_in_sops_yaml(self) -> None:
+        mod = load_key_provider_module()
+        retired = "age1" + "b" * 58
+        active = "age1" + "c" * 58
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  # retired old key: {retired}\n"
+                f"  - path_regex: .*\\.sops\\.yaml$\n"
+                f"    # age: '{retired}'\n"
+                f"    age: '{active}'\n",
+                encoding="utf-8",
+            )
+            recipients = mod.get_age_recipients(root)
+
+        self.assertEqual(recipients, [active])
+
+    def test_supports_key_groups_age_recipient_list(self) -> None:
+        mod = load_key_provider_module()
+        first = "age1" + "d" * 58
+        second = "age1pq1" + "e" * 120
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  - key_groups:\n"
+                f"      - age:\n"
+                f"          - '{first}'\n"
+                f"          - '{second}'\n",
+                encoding="utf-8",
+            )
+            recipients = mod.get_age_recipients(root)
+
+        self.assertEqual(recipients, sorted([first, second]))
 
     def test_rejects_short_invalid_age_strings(self) -> None:
         mod = load_key_provider_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".sops.yaml").write_text("age: 'age1tooshort'\n", encoding="utf-8")
+            (root / ".sops.yaml").write_text(
+                "creation_rules:\n  - age: 'age1tooshort'\n",
+                encoding="utf-8",
+            )
             with self.assertRaises(RuntimeError):
-                mod.get_age_recipients(root, root / "missing.txt")
+                mod.get_age_recipients(root)
+
+    def test_fails_closed_when_sops_yaml_missing(self) -> None:
+        mod = load_key_provider_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(RuntimeError):
+                mod.get_age_recipients(root)
+
+    def test_fails_closed_when_sops_yaml_has_no_age_recipients(self) -> None:
+        mod = load_key_provider_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                "creation_rules:\n  - path_regex: .*\\.sops\\.yaml$\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError):
+                mod.get_age_recipients(root)
 
 
 class KeyProviderProtocolTests(unittest.TestCase):
@@ -74,6 +133,26 @@ class KeyProviderProtocolTests(unittest.TestCase):
         self.assertIsNotNone(
             shutil.which("age-keygen"), "'age-keygen' binary must be installed on PATH"
         )
+
+    def test_provider_fails_closed_without_falling_back_to_local_private_key(self) -> None:
+        """Missing .sops.yaml must abort encryption rather than silently deriving
+        recipients from SOPS_AGE_KEY_FILE."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+
+            key_file = root / "keys.txt"
+            subprocess.run(
+                ["age-keygen", "-o", str(key_file)],
+                check=True,
+                capture_output=True,
+            )
+
+            with self.assertRaises(subprocess.CalledProcessError):
+                invoke_provider(copied_script, None, key_file)
 
     def test_rotation_from_classic_x25519_to_post_quantum_on_existing_metadata(self) -> None:
         """Supplying old metadata after changing .sops.yaml must return the old DEK

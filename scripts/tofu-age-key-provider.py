@@ -4,6 +4,8 @@
 Protocol spec: https://opentofu.org/docs/language/state/encryption/#external
 """
 
+from __future__ import annotations
+
 import base64
 import json
 import os
@@ -11,6 +13,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+import yaml
+
+# Matches both classic X25519 (62-char) and post-quantum (age1pq1...) recipients.
+AGE_RECIPIENT_RE = re.compile(r"^age1[0-9a-z]{58,}$")
 
 
 def get_age_key_file() -> Path:
@@ -20,27 +27,72 @@ def get_age_key_file() -> Path:
     return Path.home() / ".config" / "sops" / "age" / "keys.txt"
 
 
-def get_age_recipients(repo_root: Path, key_file: Path) -> list[str]:
+def _extract_age_values(raw_value: object, source: str) -> list[str]:
+    if raw_value is None:
+        return []
+    if isinstance(raw_value, str):
+        tokens = [tok.strip() for tok in re.split(r"[\s,]+", raw_value) if tok.strip()]
+    elif isinstance(raw_value, list):
+        tokens = []
+        for entry in raw_value:
+            if not isinstance(entry, str):
+                raise RuntimeError(f"Invalid non-string age recipient in {source}: {entry!r}")
+            tokens.extend(tok.strip() for tok in re.split(r"[\s,]+", entry) if tok.strip())
+    else:
+        raise RuntimeError(f"Unsupported age recipient type in {source}: {type(raw_value).__name__}")
+
+    for token in tokens:
+        if not AGE_RECIPIENT_RE.fullmatch(token):
+            raise RuntimeError(f"Invalid age recipient in {source}: {token!r}")
+    return tokens
+
+
+def get_age_recipients(repo_root: Path) -> list[str]:
+    """Parse configured age recipients strictly from .sops.yaml (fail closed)."""
     sops_config = repo_root / ".sops.yaml"
-    if sops_config.is_file():
-        content = sops_config.read_text(encoding="utf-8")
-        # Match both classic X25519 (62-char) and post-quantum (age1pq1...) recipients.
-        recipients = sorted(set(re.findall(r"\bage1[0-9a-z]{58,}\b", content)))
-        if recipients:
-            return recipients
+    if not sops_config.is_file():
+        raise RuntimeError(f"Required .sops.yaml not found at {sops_config}")
 
-    if key_file.is_file():
-        res = subprocess.run(
-            ["age-keygen", "-y", str(key_file)],
-            capture_output=True,
-            text=True,
-            check=True,
+    try:
+        doc = yaml.safe_load(sops_config.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise RuntimeError(f"Failed to parse {sops_config}: {exc}") from exc
+
+    if not isinstance(doc, dict):
+        raise RuntimeError(f"{sops_config} must contain a YAML mapping with creation_rules.")
+
+    creation_rules = doc.get("creation_rules")
+    if not isinstance(creation_rules, list) or not creation_rules:
+        raise RuntimeError(f"{sops_config} must define a non-empty creation_rules list.")
+
+    recipients: set[str] = set()
+    for idx, rule in enumerate(creation_rules):
+        if not isinstance(rule, dict):
+            raise RuntimeError(f"{sops_config} creation_rules[{idx}] must be a mapping.")
+        recipients.update(_extract_age_values(rule.get("age"), f".sops.yaml creation_rules[{idx}].age"))
+
+        key_groups = rule.get("key_groups")
+        if key_groups is not None:
+            if not isinstance(key_groups, list):
+                raise RuntimeError(f"{sops_config} creation_rules[{idx}].key_groups must be a list.")
+            for kg_idx, group in enumerate(key_groups):
+                if not isinstance(group, dict):
+                    raise RuntimeError(
+                        f"{sops_config} creation_rules[{idx}].key_groups[{kg_idx}] must be a mapping."
+                    )
+                recipients.update(
+                    _extract_age_values(
+                        group.get("age"),
+                        f".sops.yaml creation_rules[{idx}].key_groups[{kg_idx}].age",
+                    )
+                )
+
+    if not recipients:
+        raise RuntimeError(
+            f"No valid age1... recipients configured in {sops_config} creation_rules."
         )
-        recipients = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-        if recipients:
-            return recipients
 
-    raise RuntimeError("No age1... recipient found in .sops.yaml or age key file.")
+    return sorted(recipients)
 
 
 def wrap_key(raw_key: bytes, recipients: list[str]) -> str:
@@ -81,10 +133,10 @@ def main() -> int:
     ext_data = incoming.get("external_data") if isinstance(incoming, dict) else None
     incoming_wrapped_b64 = ext_data.get("age") if isinstance(ext_data, dict) else None
 
-    # Always mint a fresh DEK wrapped for the currently configured recipient(s)
-    # so key rotation works on both fresh-wrap and existing-metadata calls.
+    # Always mint a fresh DEK wrapped exclusively for .sops.yaml creation_rules
+    # recipients so key rotation works safely on both fresh and existing state.
     encryption_key = os.urandom(32)
-    recipients = get_age_recipients(repo_root, key_file)
+    recipients = get_age_recipients(repo_root)
     new_wrapped_b64 = wrap_key(encryption_key, recipients)
 
     if incoming_wrapped_b64:
