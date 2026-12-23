@@ -6,21 +6,24 @@ This document outlines the strategic phases of the homelab infrastructure. The g
 Establish the core virtualization platform, secure the network perimeter, and implement declarative continuous delivery.
 
 - [x] High-Availability Git routing and repository scaffolding (GitHub primary + GitLab mirror active; Forgejo planned).
-- [x] Architectural documentation (ADRs 0000 through 0014).
-- [x] Initial bare-metal Proxmox hypervisor provisioning and Tailscale OOB mesh on `pve-dell01`.
-- [x] SOPS + `age` secret encryption for Ansible and encrypted OpenTofu state.
-- [ ] Provision remaining Proxmox hypervisors (`pve-acer`, `pve-dell02`) and enroll in Tailscale OOB mesh.
-- [ ] Dedicated internal DNS (`inside.madasi.com`) automation and Technitium / AT&T BGW620 fallback DHCP cutover (ADR 0013).
-- [ ] Standardized Rocky Linux 9 cloud-init templates (ADR 0011), dedicated `docker-01` VM (ADR 0012), OpenTofu VM orchestration, and `kubeadm` cluster bootstrap (ADR 0014).
-- [ ] Argo CD GitOps pipeline with in-cluster SOPS/`age` decryption and ingress/Gateway API implementation (ADR 0014).
+- [x] Architectural documentation (ADRs 0000 through 0014) and automation privilege traceability matrix (`docs/architecture/access-and-privilege-matrix.md`).
+- [x] Initial bare-metal Proxmox VE 9.x (Debian 13 `trixie`) hypervisor baseline, deb822 no-subscription APT repos, and Tailscale OOB mesh on `pve-dell01`.
+- [x] SOPS + `age` two-file secret management (`secrets.sops.yaml` vs. `generated.sops.yaml`), client-side AES-GCM encrypted OpenTofu state, and least-privilege `--privsep 1` Proxmox API provisioning.
+- [x] Modular Ansible capability roles (`admin_access`, `proxmox_host`, `technitium_dns`, `dns_records`, `tailscale`, `proxmox_tofu_user`) validated by Docker Molecule suites behind a single merge-blocking CI gate (`Required CI Checks Passed`).
+- [ ] Provision remaining standalone Proxmox VE 9.x hypervisors (`pve-acer`, `pve-dell02`), harden via Ansible, enroll in Tailscale OOB mesh, and mint scoped OpenTofu tokens.
+- [ ] Migrate `dns-primary` LXC to OpenTofu-managed Debian 13 (`trixie`) template ownership, verify `inside.madasi.com` DNS automation, and cut over residential DHCP clients from the AT&T BGW620 gateway to Technitium (ADR 0013).
+- [ ] Provision dedicated `pangolin-client` LXC (`192.168.1.46`) for outbound WireGuard tunneling to the GCP Pangolin gateway (ADR 0013).
+- [ ] Build standardized Rocky Linux 9 cloud-init VM templates (ADR 0011) and provision `k8s-cp01`, `k8s-node01`, `k8s-node02`, and isolated `docker-01` via OpenTofu (ADR 0012).
+- [ ] Bootstrap 3-node `kubeadm` cluster (keeping `k8s-cp01` tainted), select a `NetworkPolicy`-capable CNI via ADR (Calico vs. Cilium), evaluate Gateway API vs. `ingress-nginx`, and bootstrap Argo CD with in-cluster `helm-secrets-age-key` SOPS decryption (ADR 0014).
 
-## Phase 2: Observability and Incident Communication
-Implement comprehensive telemetry, alerting, and out-of-band user communication.
+## Phase 2: Observability, Core Services, and Incident Communication
+Implement comprehensive telemetry, core household services, alerting, and out-of-band status communication.
 
+- [ ] Deploy core platform and household services (Authentik SSO, self-hosted family wiki, and Uptime Kuma monitoring).
 - [ ] Deploy `kube-prometheus-stack` for cluster and hardware metrics.
-- [ ] Deploy external Uptime Kuma status page to the GCP ingress node.
+- [ ] Deploy external Uptime Kuma status page to the GCP ingress node and wire Alertmanager webhooks.
 - [ ] Configure centralized Postfix SMTP relay for internal alerting.
-- [ ] Implement Grafana Loki and Promtail/Vector for centralized, label-based log aggregation.
+- [ ] Implement Grafana Loki with Grafana Alloy or Vector for centralized, label-based log aggregation.
 
 ## Phase 3: Dynamic Automation and IPAM
 Replace static configurations with API-driven inventory and centralized address management.
@@ -33,4 +36,4 @@ Replace static configurations with API-driven inventory and centralized address 
 Prepare the cluster for highly available (HA) stateful workloads and hardware failures.
 
 - [ ] Migrate local-path persistent storage to a clustered storage solution (e.g., Longhorn or Ceph) for stateful pod failover.
-- [ ] Implement automated VZDump backup verification testing.
+- [ ] Implement automated VZDump backup verification and recurring restore testing.
