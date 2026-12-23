@@ -82,7 +82,7 @@
 
 - name: Check whether pveam is installed on target host
   ansible.builtin.stat:
-    path: /usr/bin/pveam
+    path: "{{ proxmox_host_pveam_path }}"
   register: proxmox_host_pveam_bin
   when: proxmox_host_manage_lxc_templates | bool
 
@@ -90,32 +90,40 @@
   ansible.builtin.assert:
     that:
       - proxmox_host_pveam_bin.stat.exists
-    fail_msg: "/usr/bin/pveam not found; set proxmox_host_manage_lxc_templates: false on non-Proxmox test targets."
+      - proxmox_host_pveam_bin.stat.executable
+    fail_msg: "{{ proxmox_host_pveam_path }} not found or not executable; set proxmox_host_manage_lxc_templates: false on non-Proxmox test targets."
   when: proxmox_host_manage_lxc_templates | bool
 
 - name: Update Proxmox appliance template database
-  ansible.builtin.command: /usr/bin/pveam update
+  ansible.builtin.command: "{{ proxmox_host_pveam_path }} update"
   changed_when: false
   when: proxmox_host_manage_lxc_templates | bool
 
 - name: Download latest matching LXC appliance template if missing
   ansible.builtin.shell: |
     set -euo pipefail
+    pveam_bin={{ proxmox_host_pveam_path | quote }}
     pattern={{ proxmox_host_lxc_template_pattern | quote }}
+    arch={{ proxmox_host_lxc_template_arch | quote }}
     storage={{ proxmox_host_lxc_template_storage | quote }}
-    available_templates="$(/usr/bin/pveam available -section system)"
-    template="$(printf '%s\n' "${available_templates}" | awk -v pat="${pattern}" '$2 ~ pat {print $2}' | sort -V | tail -n 1)"
+    available_templates="$("${pveam_bin}" available -section system)"
+    template="$(
+      printf '%s\n' "${available_templates}" \
+        | awk -v pat="${pattern}" -v arch="_${arch}\\.tar\\." '$2 ~ pat && $2 ~ arch {print $2}' \
+        | sort -V \
+        | tail -n 1
+    )"
     if [ -z "${template}" ]; then
-      echo "No matching template found for pattern ${pattern}" >&2
+      echo "No matching template found for pattern ${pattern} and arch ${arch}" >&2
       exit 1
     fi
-    installed_templates="$(/usr/bin/pveam list "${storage}")"
+    installed_templates="$("${pveam_bin}" list "${storage}")"
     if ! printf '%s\n' "${installed_templates}" | awk -v suffix="/${template}" '
       length($1) >= length(suffix) &&
       substr($1, length($1) - length(suffix) + 1) == suffix { found = 1 }
       END { exit !found }
     '; then
-      /usr/bin/pveam download "${storage}" "${template}"
+      "${pveam_bin}" download "${storage}" "${template}"
       echo "changed:${template}"
     else
       echo "exists:${template}"

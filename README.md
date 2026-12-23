@@ -6,11 +6,11 @@ Declarative Infrastructure as Code (IaC), configuration management, and GitOps d
 
 ## Architecture Overview
 
-Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 8.x hypervisors to avoid Corosync quorum locks during maintenance ([ADR 0010](docs/adr/0010-proxmox-standalone-nodes.md)), hosting dedicated Rocky Linux 9 virtual machines ([ADR 0011](docs/adr/0011-guest-vm-os-standardization-rocky-linux-9.md)) and lightweight infrastructure LXCs.
+Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 9.x hypervisors to avoid Corosync quorum locks during maintenance ([ADR 0010](docs/adr/0010-proxmox-standalone-nodes.md)), hosting dedicated Rocky Linux 9 virtual machines ([ADR 0011](docs/adr/0011-guest-vm-os-standardization-rocky-linux-9.md)) and lightweight infrastructure LXCs.
 
 | Layer | Technology | Current Status |
 | :--- | :--- | :--- |
-| **Hypervisor** | Proxmox VE 8.x (Standalone Hosts, Debian Bookworm) | **Active** (`pve-dell01`; `pve-acer` & `pve-dell02` queued) |
+| **Hypervisor** | Proxmox VE 9.x (Standalone Hosts, Debian 13 Trixie) | **Active** (`pve-dell01`; `pve-acer` & `pve-dell02` queued) |
 | **Guest VMs** | Rocky Linux 9 (SELinux enforcing, `firewalld`, cloud-init) | **Planned** (OpenTofu templates) |
 | **Provisioning (IaC)** | OpenTofu (`bpg/proxmox` provider) | **Active** (`dns-primary` LXC provisioned) |
 | **Configuration Management** | Ansible (Roles, SOPS auto-decryption) | **Active** (SSH hardening, Tailscale routing, Technitium DNS) |
@@ -38,7 +38,7 @@ GitHub Actions validates every pull request and push to `main` using read-only c
 
 ## Deployment & Evolution Pipeline
 
-1. **Hypervisor Baseline (Active):** Proxmox VE 8.x installed on standalone nodes with lid-close suspend disabled, Tailscale OOB mesh configured, and least-privilege OpenTofu API credentials provisioned.
+1. **Hypervisor Baseline (Active):** Proxmox VE 9.x installed on standalone nodes with lid-close suspend disabled, Tailscale OOB mesh configured, and least-privilege OpenTofu API credentials provisioned.
 2. **Core Network Services (Active):** OpenTofu and Ansible deploy `dns-primary` (`192.168.1.53`) running Technitium DNS/DHCP for `inside.madasi.com`.
 3. **Compute & Container Platforms (Next):** OpenTofu provisions Rocky Linux 9 VMs for the dedicated `kubeadm` control plane (`k8s-cp01`), two worker nodes (`k8s-node01`, `k8s-node02`), and an isolated standalone Docker Compose host (`docker-01`).
 4. **GitOps Continuous Delivery (Planned):** Argo CD bootstraps onto the `kubeadm` cluster with SOPS/`age` decryption to reconcile platform operators, observability (`kube-prometheus-stack`), and family services (Authentik, Outline).

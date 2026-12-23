@@ -1,7 +1,7 @@
 ---
 # The pre_tasks repository preflight is intentionally tagged `always` so even
-# partial runs (such as `--tags access` or `--tags ssh`) validate Proxmox VE 8
-# / Debian 12 and remove unauthorized Enterprise APT repositories before
+# partial runs (such as `--tags access` or `--tags ssh`) validate Proxmox VE 9
+# / Debian 13 and remove unauthorized Enterprise APT repositories before
 # admin_access invokes apt.
 - name: Harden and Prepare Bare-Metal Proxmox Hosts
   hosts: proxmox_hosts

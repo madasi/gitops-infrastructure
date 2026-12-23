@@ -3,11 +3,12 @@
 proxmox_host_ignore_lid_switch: true
 proxmox_host_logind_dropin_path: /etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf
 
-# Proxmox VE 8.x (Debian 12 / Bookworm) version guard & APT repositories
-proxmox_host_debian_major_version: "12"
-proxmox_host_debian_codename: bookworm
-proxmox_host_pve_major_version: "8"
+# Proxmox VE 9.x (Debian 13 / Trixie) version guard & deb822 APT repositories
+proxmox_host_debian_major_version: "13"
+proxmox_host_debian_codename: trixie
+proxmox_host_pve_major_version: "9"
 proxmox_host_pveversion_path: /usr/bin/pveversion
+proxmox_host_keyring_path: /usr/share/keyrings/proxmox-archive-keyring.gpg
 proxmox_host_configure_no_subscription_repos: true
 proxmox_host_refresh_apt_cache_on_repo_change: true
 proxmox_host_apt_refresh_marker_path: /var/cache/apt/proxmox_host_refresh_pending
@@ -25,5 +26,7 @@ proxmox_host_web_js_path: /usr/share/javascript/proxmox-widget-toolkit/proxmoxli
 
 # LXC appliance template sync (requires Proxmox VE pveam binary on host)
 proxmox_host_manage_lxc_templates: true
-proxmox_host_lxc_template_pattern: debian-12-standard
+proxmox_host_pveam_path: /usr/bin/pveam
+proxmox_host_lxc_template_pattern: debian-13-standard
+proxmox_host_lxc_template_arch: amd64
 proxmox_host_lxc_template_storage: local

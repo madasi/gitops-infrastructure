@@ -17,4 +17,4 @@
     - name: Confirm privilege guardrail assertion fired for {{ proxmox_tofu_user_test_denied_priv }}
       ansible.builtin.assert:
         that:
-          - ansible_failed_task.name == 'Assert privilege list is non-empty and valid'
+          - ansible_failed_task.name == 'Assert privilege list excludes explicitly denied privileges'
