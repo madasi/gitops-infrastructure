@@ -26,7 +26,7 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 * `automation/ansible/` — Playbooks, roles, and SOPS-integrated `inventory/group_vars` for host hardening, networking, and cluster bootstrap (see [automation/ansible/README.md](automation/ansible/README.md) for invocation and Molecule testing).
 * `docs/adr/` — Architecture Decision Records (`0000`–`0014`) documenting architectural choices, trade-offs, and superseding updates.
 * `docs/architecture/` — Hardware inventory, IPAM/network topology, secrets management, and disaster recovery runbooks.
-* `docs/checklists/` & `docs/journal/` — Operational checklists and chronological engineering notes.
+* `docs/checklists/` & `docs/case-studies/` — Operational checklists and curated engineering case studies (see [docs/case-studies/README.md](docs/case-studies/README.md)).
 * `.github/workflows/` — Read-only CI validation pipelines.
 
 ## Continuous Integration
