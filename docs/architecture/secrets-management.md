@@ -52,22 +52,56 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
 * **Offline Recovery Copy:** Backed up to offline encrypted removable media stored separately from the primary workstation so encrypted secrets remain recoverable if both the workstation and Kubernetes cluster fail simultaneously.
 
 ### Key Rotation Procedure (SOPS Files + OpenTofu State)
-1. **Generate the new keypair without overwriting `keys.txt` yet:**
+1. **Back up the current key and state, then generate the new keypair without overwriting `keys.txt` yet:**
    ```bash
+   cp -p ~/.config/sops/age/keys.txt ~/.config/sops/age/keys-old-backup.txt
+   chmod 600 ~/.config/sops/age/keys-old-backup.txt
    age-keygen -o ~/.config/sops/age/keys-new.txt
+   chmod 600 ~/.config/sops/age/keys-new.txt
    ```
-   Record the new `age1...` public recipient printed by `age-keygen`.
-2. **Stage both private keys locally:** Append the new private identity line from `keys-new.txt` (classic or post-quantum) into `~/.config/sops/age/keys.txt` (`chmod 600 ~/.config/sops/age/keys.txt`) so SOPS and OpenTofu can decrypt with the old private key during transition.
-3. **Update `.sops.yaml` to the new public recipient:** Replace the old `age1...` public key in `.sops.yaml` (for both the `*.sops.yaml` and `terraform.tfstate` creation rules) with the new `age1...` public key on a feature branch (`chore/rotate-age-key`).
-4. **Re-encrypt all SOPS files:** Run `sops updatekeys <file>` on every `*.sops.yaml` file in the repository (`secrets.sops.yaml` and `generated.sops.yaml`). SOPS decrypts using the old private key in `keys.txt` and re-encrypts exclusively for the new recipient in `.sops.yaml`.
-5. **Re-encrypt OpenTofu state:** Run `tofu refresh` (or `tofu apply`) inside `automation/terraform/proxmox/`. OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key in `keys.txt` and mints a fresh DEK wrapped for the new recipient in `.sops.yaml`.
-6. **Verify before merging or retiring the old key:** Confirm `sops -d <file> > /dev/null` and `python3 scripts/check_sops_ciphertext.py` succeed. In `automation/terraform/proxmox/`, verify the saved state decrypts with only the new key:
+   Record the new `age1...` (or post-quantum `age1pq1...`) public recipient printed by `age-keygen`.
+2. **Stage both private keys locally:** Append the new private key from `keys-new.txt` into `~/.config/sops/age/keys.txt` so SOPS and OpenTofu can decrypt with the old private key during transition:
    ```bash
-   SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys-new.txt" tofu show -json > /dev/null
+   printf "\n" >> ~/.config/sops/age/keys.txt
+   cat ~/.config/sops/age/keys-new.txt >> ~/.config/sops/age/keys.txt
+   chmod 600 ~/.config/sops/age/keys.txt
    ```
-   Keep the old key and a protected state backup until this succeeds. If it fails, stop and investigate the rotation. Confirm `tofu plan` succeeds, then commit and merge the PR to `main`.
+3. **Update `.sops.yaml` to the new public recipient:** On a feature branch (`chore/rotate-age-key`), replace the old `age1...` public key in `.sops.yaml` (for both the `*.sops.yaml` and `terraform.tfstate` creation rules) with the new public key.
+4. **Re-encrypt all SOPS files:** Run `sops updatekeys` on every `*.sops.yaml` file in the repository. SOPS decrypts using the old private key in `keys.txt` and re-encrypts exclusively for the new recipient in `.sops.yaml`:
+   ```bash
+   sops updatekeys -y automation/ansible/inventory/group_vars/all/secrets.sops.yaml
+   sops updatekeys -y automation/ansible/inventory/group_vars/all/generated.sops.yaml
+   ```
+5. **Re-encrypt OpenTofu state:** Run `tofu refresh` inside `automation/terraform/proxmox/`. OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key in `keys.txt` and mints a fresh DEK wrapped exclusively for the new recipient in `.sops.yaml`:
+   ```bash
+   cd automation/terraform/proxmox
+   tofu refresh
+   ```
+6. **Verify before merging or retiring the old key:** Isolate SOPS from the default `~/.config/sops/age/keys.txt` file (which still holds both keys during transition) by overriding `XDG_CONFIG_HOME` alongside `SOPS_AGE_KEY_FILE`. Without `XDG_CONFIG_HOME=/nonexistent`, `sops` still reads `~/.config/sops/age/keys.txt` as a fallback even when `SOPS_AGE_KEY_FILE` is set, which can mask a failed re-encryption.
+   ```bash
+   # Confirm the new key alone decrypts every SOPS file
+   env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys-new.txt" \
+     sops -d automation/ansible/inventory/group_vars/all/secrets.sops.yaml > /dev/null
+   env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys-new.txt" \
+     sops -d automation/ansible/inventory/group_vars/all/generated.sops.yaml > /dev/null
+   python3 scripts/check_sops_ciphertext.py
+   ```
+   Verify the saved OpenTofu state and plan succeed with only `keys-new.txt`:
+   ```bash
+   cd automation/terraform/proxmox
+   env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys-new.txt" \
+     tofu show -json > /dev/null
+   env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys-new.txt" \
+     tofu plan
+   ```
+   Also run the same `sops -d` and `tofu show -json` commands with `SOPS_AGE_KEY_FILE` pointed at `keys-old-backup.txt` and confirm every file is rejected. Keep the old key and a protected state backup until this succeeds. If any check fails, stop and investigate before committing and merging the PR to `main`.
 7. **Distribute & retire the old key:**
    * Save the new private key in the password manager and offline encrypted media.
    * Update `~/.config/sops/age/keys.txt` on secondary operator workstations, pull `main`, and verify decryption.
    * Update the in-cluster `helm-secrets-age-key` Secret in Argo CD (once deployed).
-   * Remove the retired private identity line from `keys.txt` on all workstations and delete `keys-new.txt`.
+   * Replace `~/.config/sops/age/keys.txt` with only the new key on all workstations and delete temporary backup files once recovery copies are confirmed:
+     ```bash
+     cp ~/.config/sops/age/keys-new.txt ~/.config/sops/age/keys.txt
+     chmod 600 ~/.config/sops/age/keys.txt
+     rm ~/.config/sops/age/keys-new.txt ~/.config/sops/age/keys-old-backup.txt
+     ```
