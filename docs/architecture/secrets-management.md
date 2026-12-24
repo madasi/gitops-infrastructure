@@ -56,6 +56,9 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
    ```bash
    cp -p ~/.config/sops/age/keys.txt ~/.config/sops/age/keys-old-backup.txt
    chmod 600 ~/.config/sops/age/keys-old-backup.txt
+   cp automation/terraform/proxmox/terraform.tfstate \
+     ~/.config/sops/age/terraform.tfstate.pre-rotation.bak
+   chmod 600 ~/.config/sops/age/terraform.tfstate.pre-rotation.bak
    age-keygen -o ~/.config/sops/age/keys-new.txt
    chmod 600 ~/.config/sops/age/keys-new.txt
    ```
@@ -103,5 +106,7 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
      ```bash
      cp ~/.config/sops/age/keys-new.txt ~/.config/sops/age/keys.txt
      chmod 600 ~/.config/sops/age/keys.txt
-     rm ~/.config/sops/age/keys-new.txt ~/.config/sops/age/keys-old-backup.txt
+     rm ~/.config/sops/age/keys-new.txt \
+       ~/.config/sops/age/keys-old-backup.txt \
+       ~/.config/sops/age/terraform.tfstate.pre-rotation.bak
      ```
