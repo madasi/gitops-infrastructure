@@ -23,12 +23,3 @@ proxmox_host_remove_subscription_nag: true
 proxmox_host_nag_script_path: /usr/local/bin/pve-remove-nag.sh
 proxmox_host_nag_apt_hook_path: /etc/apt/apt.conf.d/no-nag-script
 proxmox_host_web_js_path: /usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
-
-# LXC appliance template sync (requires Proxmox VE pveam binary on host).
-# Transitional default matching automation/terraform/proxmox/main.tf until
-# OpenTofu takes over pinned Debian 13 LXC template downloads directly.
-proxmox_host_manage_lxc_templates: true
-proxmox_host_pveam_path: /usr/bin/pveam
-proxmox_host_lxc_template_pattern: debian-12-standard
-proxmox_host_lxc_template_arch: amd64
-proxmox_host_lxc_template_storage: local

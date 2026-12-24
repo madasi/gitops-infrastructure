@@ -1,5 +1,5 @@
 ---
-- name: Prepare synthetic Proxmox VE 9 host, enterprise/legacy repos, web UI, and mock pveam fixtures
+- name: Prepare synthetic Proxmox VE 9 host, enterprise/legacy repos, and web UI fixtures
   hosts: all
   tasks:
     - name: Pre-install sudo and openssh-server from standard Debian repos before Proxmox repo tests
@@ -101,44 +101,3 @@
             Ext.Msg.show({ title: gettext('No valid subscription') });
           }
         mode: '0644'
-
-    - name: Seed stateful mock pveam CLI with both amd64 and arm64 Debian templates
-      ansible.builtin.copy:
-        dest: /usr/local/bin/mock-pveam
-        mode: '0755'
-        content: |
-          #!/bin/sh
-          set -eu
-          STATE_FILE="/var/tmp/mock-pveam-installed.txt"
-          case "${1:-}" in
-            update)
-              exit 0
-              ;;
-            available)
-              printf '%s\n' \
-                "system          debian-12-standard_12.12-1_amd64.tar.zst" \
-                "system          debian-12-standard_12.12-1_arm64.tar.zst" \
-                "system          debian-13-standard_13.6-1_amd64.tar.zst" \
-                "system          debian-13-standard_13.6-1_arm64.tar.zst"
-              ;;
-            list)
-              printf '%s\n' "NAME SIZE"
-              if [ -f "$STATE_FILE" ]; then
-                cat "$STATE_FILE"
-              fi
-              ;;
-            download)
-              storage="$2"
-              template="$3"
-              printf '%s:vztmpl/%s 120.00MB\n' "$storage" "$template" >> "$STATE_FILE"
-              ;;
-            *)
-              echo "unexpected mock-pveam args: $*" >&2
-              exit 2
-              ;;
-          esac
-
-    - name: Reset mock pveam state file before tests
-      ansible.builtin.file:
-        path: /var/tmp/mock-pveam-installed.txt
-        state: absent
