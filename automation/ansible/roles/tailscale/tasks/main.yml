@@ -297,6 +297,7 @@
             print(json.dumps(effective))
       register: tailscale_effective_sysctl_cmd
       changed_when: false
+      check_mode: false
 
     - name: Identify effective persistent sysctl forwarding conflicts
       ansible.builtin.set_fact:
@@ -345,6 +346,7 @@
         - net.ipv6.conf.all.forwarding
       register: tailscale_live_forwarding
       changed_when: false
+      check_mode: false
       when: (tailscale_forwarding_conflicts[item] | length) == 0
 
     - name: Reset enabled live kernel IP forwarding sysctls to 0 when unowned by other configs
@@ -374,6 +376,7 @@
           - --json
       register: tailscale_status_cmd
       changed_when: false
+      check_mode: false
       failed_when: false
 
     - name: Verify Tailscale status output is valid JSON
@@ -408,6 +411,7 @@
           - prefs
       register: tailscale_prefs_cmd
       changed_when: false
+      check_mode: false
       when: tailscale_backend_state == 'Running'
 
     - name: Evaluate Tailscale preference and tag drift

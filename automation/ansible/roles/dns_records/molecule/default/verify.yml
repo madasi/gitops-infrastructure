@@ -68,6 +68,82 @@
           - "'optout-host.inside.madasi.com' not in dns_records_verify_initial_map"
           - "'cloud-bastion.inside.madasi.com' not in dns_records_verify_initial_map"
 
+    - name: Execute converge playbook with --check --diff to verify read-only zone and record queries
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      become: false
+      register: dns_records_verify_check_mode
+      changed_when: false
+
+    - name: Execute converge playbook with drifted extra A record in --check --diff mode to confirm no API write occurs
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -e
+          - >-
+            {{
+              {
+                'dns_records_extra_a_records': [
+                  {
+                    'domain': 'k8s-vip',
+                    'ip': '192.168.1.61',
+                    'ttl': 300,
+                  },
+                ],
+              } | to_json
+            }}
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      become: false
+      register: dns_records_verify_drift_check_mode
+      changed_when: false
+
+    - name: Query mock Technitium records after --check --diff runs
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/zones/records/get
+        method: POST
+        headers:
+          Authorization: "Bearer {{ dns_records_verify_token }}"
+        body_format: form-urlencoded
+        body:
+          token: "{{ dns_records_verify_token }}"
+          zone: inside.madasi.com
+          domain: inside.madasi.com
+          listZone: "true"
+        status_code: 200
+        return_content: true
+      register: dns_records_verify_after_check
+      changed_when: false
+
+    - name: Assert --check --diff runs left k8s-vip A record unchanged
+      ansible.builtin.assert:
+        that:
+          - >-
+            (
+              dns_records_verify_after_check.json.response.records
+              | selectattr('type', 'equalto', 'A')
+              | selectattr('name', 'equalto', 'k8s-vip.inside.madasi.com')
+              | map(attribute='rData.ipAddress')
+              | list
+            ) == ['192.168.1.60']
+
     - name: Simulate stale IP drift and duplicate A record on pve-dell01.inside.madasi.com
       ansible.builtin.uri:
         url: https://127.0.0.1:53443/api/zones/records/add

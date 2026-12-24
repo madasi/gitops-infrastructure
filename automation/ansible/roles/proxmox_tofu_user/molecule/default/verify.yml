@@ -79,6 +79,65 @@
           - proxmox_tofu_user_verify_decrypted_v1.pve_dell01_api_token_secret == 'mock-pve-secret-v1-00000000-1111'
       no_log: true
 
+    - name: Execute converge playbook with --check --diff to verify steady-state read-only pveum queries
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      become: false
+      register: proxmox_tofu_user_verify_check_mode
+      changed_when: false
+
+    - name: Execute converge playbook with rotate_token=true and --check --diff to verify rotation preflight without mutation
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -e
+          - >-
+            {{
+              {
+                'proxmox_tofu_user_rotate_token': true,
+              } | to_json
+            }}
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      become: false
+      register: proxmox_tofu_user_verify_rotate_check_mode
+      changed_when: false
+
+    - name: Read mock pveum state and pending marker after --check --diff runs
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-pveum-state.json
+      register: proxmox_tofu_user_verify_check_state_raw
+
+    - name: Check pending persistence marker was not created during --check --diff rotation run
+      ansible.builtin.stat:
+        path: /var/lib/proxmox-tofu-user-persist-pending
+      register: proxmox_tofu_user_verify_check_marker
+
+    - name: Assert --check --diff runs left token sequence and marker state unchanged
+      ansible.builtin.assert:
+        that:
+          - proxmox_tofu_user_verify_check_state.token_seq == 1
+          - not proxmox_tofu_user_verify_check_marker.stat.exists
+      vars:
+        proxmox_tofu_user_verify_check_state: "{{ proxmox_tofu_user_verify_check_state_raw.content | b64decode | from_json }}"
+
     - name: Simulate legacy over-privileged Proxmox host (Administrator ACL, privsep=0, drifted privs)
       ansible.builtin.copy:
         dest: /var/tmp/mock-pveum-state.json

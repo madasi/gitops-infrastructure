@@ -95,6 +95,37 @@
       vars:
         tailscale_verify_state: "{{ tailscale_verify_state_raw.content | b64decode | from_json }}"
 
+    - name: Execute converge playbook with --check --diff to verify read-only Tailscale discovery tasks
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      become: false
+      when: inventory_hostname == ansible_play_hosts[0]
+      register: tailscale_verify_check_mode
+      changed_when: false
+
+    - name: Read mock tailscale state after --check --diff run
+      ansible.builtin.slurp:
+        path: /var/tmp/mock-tailscale-state.json
+      register: tailscale_verify_check_state_raw
+
+    - name: Assert --check --diff left mock Tailscale call counters unchanged
+      ansible.builtin.assert:
+        that:
+          - tailscale_verify_check_state.up_calls == 1
+          - tailscale_verify_check_state.set_calls == 0
+      vars:
+        tailscale_verify_check_state: "{{ tailscale_verify_check_state_raw.content | b64decode | from_json }}"
+
     - name: Introduce runtime preference drift to test day-2 tailscale set without authkey
       ansible.builtin.copy:
         dest: /var/tmp/mock-tailscale-state.json
@@ -594,3 +625,60 @@
               - tailscale_verify_sysctl_idempotent.write_calls == 2
           vars:
             tailscale_verify_sysctl_idempotent: "{{ tailscale_verify_sysctl_idempotent_raw.content | b64decode | from_json }}"
+
+        - name: Seed enabled mock sysctl state to verify opt-in forwarding disable in --check --diff mode
+          ansible.builtin.copy:
+            dest: /var/tmp/mock-sysctl-state.json
+            mode: '0644'
+            content: >-
+              {{
+                {
+                  'net.ipv4.ip_forward': '1',
+                  'net.ipv6.conf.all.forwarding': '1',
+                  'write_calls': 2,
+                } | to_json
+              }}
+
+        - name: Execute opt-in forwarding disable with --check --diff to verify sysctl discovery without writes
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ ansible_inventory_sources[0] }}"
+              - "{{ playbook_dir }}/converge.yml"
+              - --limit
+              - debian-13
+              - --check
+              - --diff
+              - -e
+              - >-
+                {{
+                  {
+                    'tailscale_install_enabled': false,
+                    'tailscale_advertise_routes': [],
+                    'tailscale_disable_ip_forwarding_on_remove': true,
+                    'tailscale_sysctl_apply': true,
+                    'tailscale_sysctl_binary': '/usr/local/bin/mock-sysctl',
+                  } | to_json
+                }}
+          environment:
+            ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+            ANSIBLE_VARS_ENABLED: host_group_vars
+          delegate_to: localhost
+          become: false
+          register: tailscale_verify_sysctl_check_mode
+          changed_when: false
+
+        - name: Read mock sysctl state after --check --diff opt-in disable run
+          ansible.builtin.slurp:
+            path: /var/tmp/mock-sysctl-state.json
+          register: tailscale_verify_sysctl_check_state_raw
+
+        - name: Assert --check --diff ran sysctl discovery without executing sysctl -w
+          ansible.builtin.assert:
+            that:
+              - tailscale_verify_sysctl_check_state['net.ipv4.ip_forward'] == '1'
+              - tailscale_verify_sysctl_check_state['net.ipv6.conf.all.forwarding'] == '1'
+              - tailscale_verify_sysctl_check_state.write_calls == 2
+          vars:
+            tailscale_verify_sysctl_check_state: "{{ tailscale_verify_sysctl_check_state_raw.content | b64decode | from_json }}"

@@ -64,3 +64,21 @@
         that:
           - admin_access_ssh_service_status.status.ActiveState == 'active'
           - admin_access_ssh_service_status.status.UnitFileState == 'enabled'
+
+    - name: Execute converge playbook with --check --diff to verify read-only discovery tasks
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      become: false
+      when: inventory_hostname == ansible_play_hosts[0]
+      register: admin_access_verify_check_mode
+      changed_when: false
