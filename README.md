@@ -14,7 +14,7 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 | **Guest VMs** | Rocky Linux 9 (SELinux enforcing, `firewalld`, cloud-init) | **Planned** (OpenTofu templates) |
 | **Provisioning (IaC)** | OpenTofu (`bpg/proxmox` provider) | **Active** (`dns-primary` LXC provisioned) |
 | **Configuration Management** | Ansible (Roles, SOPS auto-decryption) | **Active** (SSH hardening, Tailscale routing, Technitium DNS) |
-| **DNS & DHCP** | Technitium DNS/DHCP (`inside.madasi.com`, `192.168.1.53`) | **Active** |
+| **DNS & DHCP** | Technitium DNS/DHCP (`inside.madasi.com`, `192.168.1.53`) | **Active** (DNS live; DHCP cutover pending) |
 | **Out-of-Band Mesh** | Tailscale (`pve-dell01` subnet router for `192.168.1.0/24`) | **Active** |
 | **Container Workloads** | 3-Node `kubeadm` Cluster (`k8s-cp01` + 2 workers) & Isolated Docker VM (`docker-01`) | **Planned** ([ADR 0012](docs/adr/0012-workload-separation-dedicated-docker-vm.md)) |
 | **GitOps & Secrets** | Argo CD + Mozilla SOPS with `age` encryption | **Active** (SOPS/age in Ansible & Tofu); **Planned** (In-cluster Argo CD) |
@@ -26,7 +26,7 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 * `automation/ansible/` — Playbooks, roles, and SOPS-integrated `inventory/group_vars` for host hardening, networking, and cluster bootstrap (see [automation/ansible/README.md](automation/ansible/README.md) for invocation and Molecule testing).
 * `docs/adr/` — Architecture Decision Records (`0000`–`0014`) documenting architectural choices, trade-offs, and superseding updates.
 * `docs/architecture/` — Hardware inventory, IPAM/network topology, secrets management, and disaster recovery runbooks.
-* `docs/checklists/` & `docs/journal/` — Operational checklists and chronological engineering notes.
+* `ROADMAP.md` & `docs/case-studies/` — Strategic infrastructure roadmap ([ROADMAP.md](ROADMAP.md)) and curated engineering case studies ([docs/case-studies/README.md](docs/case-studies/README.md)).
 * `.github/workflows/` — Read-only CI validation pipelines.
 
 ## Continuous Integration
@@ -39,6 +39,6 @@ GitHub Actions validates every pull request and push to `main` using read-only c
 ## Deployment & Evolution Pipeline
 
 1. **Hypervisor Baseline (Active):** Proxmox VE 9.x installed on standalone nodes with lid-close suspend disabled, Tailscale OOB mesh configured, and least-privilege OpenTofu API credentials provisioned.
-2. **Core Network Services (Active):** OpenTofu and Ansible deploy `dns-primary` (`192.168.1.53`) running Technitium DNS/DHCP for `inside.madasi.com`.
+2. **Core Network Services (Active):** OpenTofu and Ansible deploy `dns-primary` (`192.168.1.53`) running Technitium DNS for `inside.madasi.com` (with residential DHCP cutover from the AT&T gateway queued next).
 3. **Compute & Container Platforms (Next):** OpenTofu provisions Rocky Linux 9 VMs for the dedicated `kubeadm` control plane (`k8s-cp01`), two worker nodes (`k8s-node01`, `k8s-node02`), and an isolated standalone Docker Compose host (`docker-01`).
 4. **GitOps Continuous Delivery (Planned):** Argo CD bootstraps onto the `kubeadm` cluster with SOPS/`age` decryption to reconcile platform operators, observability (`kube-prometheus-stack`), and family services (Authentik, Outline).
