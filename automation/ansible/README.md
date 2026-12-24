@@ -13,6 +13,8 @@ Run Ansible from inside `automation/ansible/` so Ansible loads `automation/ansib
 ```bash
 cd automation/ansible
 ansible-playbook playbooks/baseline-access.yaml --syntax-check
+# Fresh LXC bootstrap (before the ansible user or sudo exist)
+ansible-playbook playbooks/baseline-access.yaml --limit dns-primary -e ansible_user=root -e ansible_become=false
 ansible-playbook playbooks/baseline-access.yaml --limit dns-primary --tags access
 ansible-playbook playbooks/harden-proxmox.yaml --limit pve-acer
 ansible-playbook playbooks/harden-proxmox.yaml --limit pve-dell01 --tags proxmox

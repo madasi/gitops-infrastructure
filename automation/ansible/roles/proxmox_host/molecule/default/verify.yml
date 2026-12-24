@@ -158,48 +158,6 @@
           - (proxmox_host_verify_apt_hook_rerun.stdout | trim) == 'already-patched'
           - ((proxmox_host_verify_restart_log_final.content | b64decode).splitlines() | length) == 2
 
-    - name: Verify pveam LXC template sync filters by amd64 architecture and ignores arm64
-      ansible.builtin.include_role:
-        name: proxmox_host
-      vars:
-        proxmox_host_refresh_apt_cache_on_repo_change: false
-        proxmox_host_run_apt_upgrade: false
-        proxmox_host_packages: []
-        proxmox_host_manage_lxc_templates: true
-        proxmox_host_pveam_path: /usr/local/bin/mock-pveam
-
-    - name: Read mock pveam installed template state after first sync
-      ansible.builtin.slurp:
-        src: /var/tmp/mock-pveam-installed.txt
-      register: proxmox_host_verify_pveam_state_first
-
-    - name: Assert amd64 Debian 12 template was downloaded and arm64 was ignored
-      ansible.builtin.assert:
-        that:
-          - "'local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst' in (proxmox_host_verify_pveam_state_first.content | b64decode)"
-          - "'arm64' not in (proxmox_host_verify_pveam_state_first.content | b64decode)"
-          - ((proxmox_host_verify_pveam_state_first.content | b64decode).splitlines() | length) == 1
-
-    - name: Re-run pveam LXC template sync to verify idempotence when template already exists
-      ansible.builtin.include_role:
-        name: proxmox_host
-      vars:
-        proxmox_host_refresh_apt_cache_on_repo_change: false
-        proxmox_host_run_apt_upgrade: false
-        proxmox_host_packages: []
-        proxmox_host_manage_lxc_templates: true
-        proxmox_host_pveam_path: /usr/local/bin/mock-pveam
-
-    - name: Read mock pveam installed template state after second sync
-      ansible.builtin.slurp:
-        src: /var/tmp/mock-pveam-installed.txt
-      register: proxmox_host_verify_pveam_state_second
-
-    - name: Assert repeat pveam sync did not re-download existing amd64 template
-      ansible.builtin.assert:
-        that:
-          - ((proxmox_host_verify_pveam_state_second.content | b64decode).splitlines() | length) == 1
-
     - name: Seed sentinel Enterprise repository file for negative version-guard tests
       ansible.builtin.copy:
         dest: /etc/apt/sources.list.d/pve-enterprise.sources
@@ -223,7 +181,6 @@
             proxmox_host_pveversion_path: /usr/local/bin/fake-pveversion-8
             proxmox_host_run_apt_upgrade: false
             proxmox_host_packages: []
-            proxmox_host_manage_lxc_templates: false
 
         - name: Record unexpected pass for Proxmox VE 8 negative test
           ansible.builtin.set_fact:
@@ -242,7 +199,6 @@
             proxmox_host_pveversion_path: /usr/local/bin/missing-pveversion
             proxmox_host_run_apt_upgrade: false
             proxmox_host_packages: []
-            proxmox_host_manage_lxc_templates: false
 
         - name: Record unexpected pass for missing pveversion negative test
           ansible.builtin.set_fact:
@@ -262,7 +218,6 @@
             proxmox_host_debian_codename: bookworm
             proxmox_host_run_apt_upgrade: false
             proxmox_host_packages: []
-            proxmox_host_manage_lxc_templates: false
 
         - name: Record unexpected pass for mismatched Debian release negative test
           ansible.builtin.set_fact:
@@ -442,8 +397,5 @@
 
     - name: Clean up temporary negative-test fixtures
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: /usr/local/bin/fake-pveversion-8
         state: absent
-      loop:
-        - /usr/local/bin/fake-pveversion-8
-        - /var/tmp/mock-pveam-installed.txt

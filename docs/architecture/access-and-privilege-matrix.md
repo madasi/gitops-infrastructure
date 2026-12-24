@@ -27,7 +27,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | :--- | :--- | :--- | :--- |
 | `Datastore.Allocate` | `bpg/proxmox` — create/delete VM disks, LXC rootfs, and cloud-init/snippet volumes | 2026-12-22 | OpenTofu no longer manages guest disks or snippets |
 | `Datastore.AllocateSpace` | `bpg/proxmox` — allocate LVM/qcow2/raw space on `local-lvm` and `local` | 2026-12-22 | OpenTofu no longer allocates guest storage |
-| `Datastore.AllocateTemplate` | `bpg/proxmox` — download/manage pinned LXC templates and VM cloud images (`proxmox_virtual_environment_download_file`) | 2026-12-22 | Image/template downloads are permanently moved out of OpenTofu |
+| `Datastore.AllocateTemplate` | `bpg/proxmox` — download/manage pinned LXC templates and VM cloud images (`proxmox_download_file`) | 2026-12-22 | Image/template downloads are permanently moved out of OpenTofu |
 | `Datastore.Audit` | `bpg/proxmox` — inspect storage pools, free capacity, and existing templates during `tofu plan`/`refresh` | 2026-12-22 | Never while OpenTofu manages Proxmox storage |
 | `Pool.Allocate` | `bpg/proxmox` — assign/remove guests in Proxmox resource pools | 2026-12-22 | Resource pools are explicitly ruled out permanently |
 | `Pool.Audit` | `bpg/proxmox` — read resource pool membership during plan/refresh | 2026-12-22 | Resource pools are explicitly ruled out permanently |
