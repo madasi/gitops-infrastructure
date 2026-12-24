@@ -60,11 +60,11 @@ encryption {
 
 Here is what happens step by step whenever OpenTofu reads or writes `terraform.tfstate`:
 
-1. **Writing state (encryption):** OpenTofu invokes `scripts/tofu-age-key-provider.py`, which parses `.sops.yaml` strictly as YAML (ignoring comments and failing closed if no valid `age1...` recipient is configured in `creation_rules` - never falling back to local private keys). It generates a fresh 32-byte data encryption key (DEK), pipes it through `age -r <recipient>`, base64-encodes the wrapped ciphertext, and returns both the raw DEK (so OpenTofu encrypts the state payload in memory with AES-GCM) and the wrapped DEK metadata (stored alongside the encrypted state).
+1. **Writing state (encryption):** OpenTofu invokes `scripts/tofu-age-key-provider.py`, which parses `.sops.yaml` strictly as YAML via `PyYAML` (ignoring comments), requires invocation from an in-repo OpenTofu module directory, selects only the first `creation_rules` entry matching that module's relative `terraform.tfstate` path (or an explicit catch-all rule), rejects unsupported `key_groups`/`shamir_threshold` rules, and fails closed without ever falling back to local private keys. It generates a fresh 32-byte data encryption key (DEK), pipes it through `age -r <recipient>`, base64-encodes the wrapped ciphertext, and returns both the raw DEK (so OpenTofu encrypts the state payload in memory with AES-GCM) and the wrapped DEK metadata (stored alongside the encrypted state).
 2. **Reading state (decryption):** OpenTofu hands that wrapped metadata back to the script, which runs `age -d -i ~/.config/sops/age/keys.txt` (or `SOPS_AGE_KEY_FILE` when overridden) to unwrap the original 32-byte DEK in memory so OpenTofu can decrypt the state payload.
 3. **Hard enforcement:** `enforced = true` prevents OpenTofu from silently falling back to plaintext state if encryption is ever misconfigured.
 
-Because decryption tries every `AGE-SECRET-KEY-1...` line present in `keys.txt` while encryption strictly targets the configured public recipient(s) in `.sops.yaml`, rotating keys does not require downtime or an intermediate plaintext file on disk. You stage both private keys in `keys.txt`, swap `.sops.yaml` to the new public recipient, run `sops updatekeys` on SOPS files and `tofu refresh` on state, and verify decryption with only the new key (`SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys-new.txt" tofu show -json > /dev/null`) before retiring the old key.
+Because decryption tries every private key entry present in `keys.txt` (classic or post-quantum) while encryption strictly targets the configured public recipient(s) in `.sops.yaml`, rotating keys does not require downtime or an intermediate plaintext file on disk. You stage both private keys in `keys.txt`, swap `.sops.yaml` (both the `*.sops.yaml` and `terraform.tfstate` rules) to the new public recipient, run `sops updatekeys` on SOPS files and `tofu refresh` on state, and verify isolated decryption with only the new key (plus rejection of the old key) using `XDG_CONFIG_HOME=/nonexistent` alongside `SOPS_AGE_KEY_FILE` before retiring the old key.
 
 ## The Two-File SOPS Boundary
 
@@ -79,7 +79,7 @@ The rationale is simple: I don't want any chance of an automated playbook clobbe
 
 Being explicit about what this design protects (and what it does not) keeps the security assumptions honest:
 
-- **What it protects against:** Plaintext secrets or sensitive state attributes leaking via public GitHub/GitLab mirrors, accidental plaintext commits, silent fallback to unencrypted state, and cross-writes between human operators and automation.
+- **What it protects against (and reduces risk for):** Prevents plaintext secrets or sensitive state attributes from leaking via public GitHub/GitLab mirrors, blocks silent fallback to unencrypted state, eliminates cross-writes between human operators and automation, and reduces the risk of accidental plaintext commits.
 - **What remains visible in public Git:** File layout, YAML key names in `*.sops.yaml` (values are encrypted), OpenTofu HCL/Ansible topology, and commit timing/history.
 - **Consequences of key compromise vs. key loss:**
   - *Compromised `keys.txt`:* Because encrypted blobs live in public Git history, a leaked `age` private key exposes both current and historical ciphertexts. Incident response requires immediately rotating every encrypted secret (API tokens, passwords, auth keys) alongside generating a new `age` keypair.
@@ -90,17 +90,18 @@ The biggest day-to-day fear is a value missing the encryption step and landing i
 - **In-memory encryption:** `sops` edits in memory and re-encrypts before writing, and Ansible's `proxmox_tofu_user` role encrypts newly minted tokens directly in memory via `community.sops.sops_encrypt` (`no_log: true`).
 - **Backup state files stay ignored:** `.gitignore` excludes `*.tfstate.backup` and `*.tfstate.*` so only the encrypted primary `terraform.tfstate` is tracked.
 - **Automated CI verification:** Every PR runs `scripts/check_sops_ciphertext.py` (confirming valid SOPS metadata and `ENC[...]` ciphertext on every key in every `*.sops.yaml` file) alongside Gitleaks secret scanning.
-- **Fail-closed recipient parsing and rotation unit tests:** `scripts/tests/test_tofu_age_key_provider.py` exercises strict `.sops.yaml` parsing (including ignoring commented-out keys, `key_groups`, invalid-key rejection, and failing closed when `.sops.yaml` is missing or empty) plus live DEK unwrap/rewrap rotation from classic X25519 to post-quantum `age`.
+- **Fail-closed recipient parsing and rotation unit tests:** `scripts/tests/test_tofu_age_key_provider.py` exercises strict `.sops.yaml` parsing (ignoring commented-out keys, rejecting `key_groups`/`shamir_threshold`, isolating multi-rule paths, rejecting out-of-repo and repo-root invocations, rejecting invalid keys, and failing closed when `.sops.yaml` is missing or unmatched) plus end-to-end DEK unwrap/rewrap rotation from classic X25519 to post-quantum `age`.
 
 ## Outcome & Verification
 
 - **Live-verified in operation:**
   - Encrypted `terraform.tfstate` is tracked in Git and synced cleanly across workstations with `enforced = true`.
   - After rotating the Proxmox provisioning token to `--privsep 1`, Ansible wrote `generated.sops.yaml` directly in memory, `providers.tf` cut over cleanly to `data.sops_file.generated`, and live `tofu plan` refreshed existing Proxmox state with zero drift (`No changes.`).
-  - Every pull request passes CI ciphertext validation (`check_sops_ciphertext.py`), key-provider unit tests, and Gitleaks scanning under the required `Required CI Checks Passed` branch protection gate.
-- **Verified in automated tests (not yet run as a live production key rotation):**
-  - `test_rotation_from_classic_x25519_to_post_quantum_on_existing_metadata` proves the exact rotation sequence against real `age` / `age-keygen` binaries (confirming old state decrypts with staged keys, re-wraps exclusively to the new recipient, decrypts with only the new key, and rejects the retired key).
-  - Running an isolated clean-environment live `age` key recovery drill against the offline backup copy remains tracked as an operational hygiene check.
+  - Executed a live key rotation from classic X25519 to a post-quantum `age1pq1...` (ML-KEM-768 + X25519 hybrid) keypair across `.sops.yaml`, `secrets.sops.yaml`, `generated.sops.yaml`, and `automation/terraform/proxmox/terraform.tfstate`, confirming isolated decryption with only the new key, rejection of the retired key across all three files, and a clean `tofu plan` (`No changes.`).
+  - **Live-drill catch:** Running the negative verification check live uncovered that `sops` still silently falls back to `~/.config/sops/age/keys.txt` even when `SOPS_AGE_KEY_FILE` is set, which can mask an incomplete rotation while `keys.txt` holds both keys. Updating the rotation runbook to pass `XDG_CONFIG_HOME=/nonexistent` alongside `SOPS_AGE_KEY_FILE` eliminated that false positive.
+  - Every pull request passes CI ciphertext validation (`check_sops_ciphertext.py`), key-provider unit tests (15 tests), and Gitleaks scanning under the required `Required CI Checks Passed` branch protection gate.
+- **Remaining operational hygiene:**
+  - Running a periodic clean-environment recovery drill against the offline backup copy of `keys.txt` remains tracked as an operational hygiene check.
 
 ## When This Design Stops Working
 
