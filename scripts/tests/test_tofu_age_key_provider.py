@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "tofu-age-key-provider.py"
+TEST_STATE_PATH = "automation/terraform/proxmox/terraform.tfstate"
 
 
 def load_key_provider_module():
@@ -58,7 +59,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 f"creation_rules:\n  - age: '{classic},{post_quantum}'\n",
                 encoding="utf-8",
             )
-            recipients = mod.get_age_recipients(root)
+            recipients = mod.get_age_recipients(root, TEST_STATE_PATH)
 
         self.assertEqual(recipients, sorted([classic, post_quantum]))
 
@@ -77,7 +78,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 f"    age: '{active}'\n",
                 encoding="utf-8",
             )
-            recipients = mod.get_age_recipients(root)
+            recipients = mod.get_age_recipients(root, TEST_STATE_PATH)
 
         self.assertEqual(recipients, [active])
 
@@ -96,7 +97,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 f"    age: '{state_key}'\n",
                 encoding="utf-8",
             )
-            recipients = mod.get_age_recipients(root)
+            recipients = mod.get_age_recipients(root, TEST_STATE_PATH)
 
         self.assertEqual(recipients, [state_key])
 
@@ -113,7 +114,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(RuntimeError, "matches OpenTofu state path"):
-                mod.get_age_recipients(root)
+                mod.get_age_recipients(root, TEST_STATE_PATH)
 
     def test_multi_rule_fails_closed_when_no_rule_matches_state_path(self) -> None:
         mod = load_key_provider_module()
@@ -131,7 +132,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(RuntimeError):
-                mod.get_age_recipients(root)
+                mod.get_age_recipients(root, TEST_STATE_PATH)
 
     def test_rejects_key_groups_and_shamir_threshold_rules(self) -> None:
         mod = load_key_provider_module()
@@ -151,7 +152,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(RuntimeError):
-                mod.get_age_recipients(root)
+                mod.get_age_recipients(root, TEST_STATE_PATH)
 
     def test_rejects_short_invalid_age_strings(self) -> None:
         mod = load_key_provider_module()
@@ -162,14 +163,14 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(RuntimeError):
-                mod.get_age_recipients(root)
+                mod.get_age_recipients(root, TEST_STATE_PATH)
 
     def test_fails_closed_when_sops_yaml_missing(self) -> None:
         mod = load_key_provider_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with self.assertRaises(RuntimeError):
-                mod.get_age_recipients(root)
+                mod.get_age_recipients(root, TEST_STATE_PATH)
 
     def test_fails_closed_when_sops_yaml_has_no_age_recipients(self) -> None:
         mod = load_key_provider_module()
@@ -180,7 +181,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(RuntimeError, "No valid age1"):
-                mod.get_age_recipients(root)
+                mod.get_age_recipients(root, TEST_STATE_PATH)
 
 
 class KeyProviderProtocolTests(unittest.TestCase):
@@ -199,6 +200,8 @@ class KeyProviderProtocolTests(unittest.TestCase):
             scripts_dir.mkdir()
             copied_script = scripts_dir / "tofu-age-key-provider.py"
             shutil.copy2(SCRIPT_PATH, copied_script)
+            module_dir = root / "automation" / "terraform" / "proxmox"
+            module_dir.mkdir(parents=True)
 
             key_file = root / "keys.txt"
             subprocess.run(
@@ -207,8 +210,62 @@ class KeyProviderProtocolTests(unittest.TestCase):
                 capture_output=True,
             )
 
-            with self.assertRaises(subprocess.CalledProcessError):
-                invoke_provider(copied_script, None, key_file)
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                invoke_provider(copied_script, None, key_file, cwd=module_dir)
+            self.assertIn("Required .sops.yaml not found", ctx.exception.stderr)
+
+    def test_provider_fails_closed_when_working_directory_is_outside_repo(self) -> None:
+        """Invoking the provider from outside the repository must fail closed
+        rather than defaulting to another module's state path."""
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = Path(tmp)
+            outside = Path(outside_tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+
+            key_file = root / "keys.txt"
+            subprocess.run(["age-keygen", "-o", str(key_file)], check=True, capture_output=True)
+            pub_key = subprocess.run(
+                ["age-keygen", "-y", str(key_file)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  - path_regex: ^automation/terraform/.*/terraform\\.tfstate$\n"
+                f"    age: '{pub_key}'\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                invoke_provider(copied_script, None, key_file, cwd=outside)
+            self.assertIn("outside repository root", ctx.exception.stderr)
+
+    def test_provider_fails_closed_when_working_directory_is_repo_root(self) -> None:
+        """Invoking the provider from the repository root must fail closed
+        rather than guessing a module's state path."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+
+            key_file = root / "keys.txt"
+            subprocess.run(["age-keygen", "-o", str(key_file)], check=True, capture_output=True)
+            pub_key = subprocess.run(
+                ["age-keygen", "-y", str(key_file)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n"
+                f"  - path_regex: ^automation/terraform/.*/terraform\\.tfstate$\n"
+                f"    age: '{pub_key}'\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                invoke_provider(copied_script, None, key_file, cwd=root)
+            self.assertIn("repository root", ctx.exception.stderr)
 
     def test_multi_rule_isolation_prevents_unrelated_rule_key_from_decrypting_state(self) -> None:
         """When multiple rules exist, an unrelated rule's key must not be able to
@@ -219,6 +276,8 @@ class KeyProviderProtocolTests(unittest.TestCase):
             scripts_dir.mkdir()
             copied_script = scripts_dir / "tofu-age-key-provider.py"
             shutil.copy2(SCRIPT_PATH, copied_script)
+            module_dir = root / "automation" / "terraform" / "proxmox"
+            module_dir.mkdir(parents=True)
 
             key_other = root / "key-other.txt"
             key_state = root / "key-state.txt"
@@ -240,18 +299,20 @@ class KeyProviderProtocolTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            result = invoke_provider(copied_script, None, key_state)
+            result = invoke_provider(copied_script, None, key_state, cwd=module_dir)
             wrapped = result["meta"]["external_data"]["age"]
 
             # State key decrypts cleanly
             verified = invoke_provider(
-                copied_script, {"external_data": {"age": wrapped}}, key_state
+                copied_script, {"external_data": {"age": wrapped}}, key_state, cwd=module_dir
             )
             self.assertEqual(verified["keys"]["decryption_key"], result["keys"]["encryption_key"])
 
             # Unrelated rule's key CANNOT decrypt state metadata
             with self.assertRaises(subprocess.CalledProcessError):
-                invoke_provider(copied_script, {"external_data": {"age": wrapped}}, key_other)
+                invoke_provider(
+                    copied_script, {"external_data": {"age": wrapped}}, key_other, cwd=module_dir
+                )
 
     def test_multi_rule_resolves_state_path_from_invoking_root_module(self) -> None:
         """Invoking the provider from a root module inside the repo must match
@@ -308,6 +369,8 @@ class KeyProviderProtocolTests(unittest.TestCase):
             scripts_dir.mkdir()
             copied_script = scripts_dir / "tofu-age-key-provider.py"
             shutil.copy2(SCRIPT_PATH, copied_script)
+            module_dir = root / "automation" / "terraform" / "proxmox"
+            module_dir.mkdir(parents=True)
 
             key_old = root / "key-classic.txt"
             key_new = root / "key-pq.txt"
@@ -348,7 +411,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
             (root / ".sops.yaml").write_text(
                 f"creation_rules:\n  - age: '{pub_old}'\n", encoding="utf-8"
             )
-            initial = invoke_provider(copied_script, None, key_old)
+            initial = invoke_provider(copied_script, None, key_old, cwd=module_dir)
             old_dek = initial["keys"]["encryption_key"]
             old_wrapped = initial["meta"]["external_data"]["age"]
             self.assertEqual(initial["keys"]["decryption_key"], old_dek)
@@ -358,7 +421,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
                 f"creation_rules:\n  - age: '{pub_new}'\n", encoding="utf-8"
             )
             rotated = invoke_provider(
-                copied_script, {"external_data": {"age": old_wrapped}}, key_both
+                copied_script, {"external_data": {"age": old_wrapped}}, key_both, cwd=module_dir
             )
             new_dek = rotated["keys"]["encryption_key"]
             new_wrapped = rotated["meta"]["external_data"]["age"]
@@ -369,14 +432,14 @@ class KeyProviderProtocolTests(unittest.TestCase):
 
             # 3. Resulting metadata decrypts with ONLY key_new (old key can be retired)
             verified = invoke_provider(
-                copied_script, {"external_data": {"age": new_wrapped}}, key_new
+                copied_script, {"external_data": {"age": new_wrapped}}, key_new, cwd=module_dir
             )
             self.assertEqual(verified["keys"]["decryption_key"], new_dek)
 
             # 4. Resulting metadata CANNOT be decrypted with ONLY key_old
             with self.assertRaises(subprocess.CalledProcessError):
                 invoke_provider(
-                    copied_script, {"external_data": {"age": new_wrapped}}, key_old
+                    copied_script, {"external_data": {"age": new_wrapped}}, key_old, cwd=module_dir
                 )
 
 

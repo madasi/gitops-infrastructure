@@ -8,6 +8,8 @@ Recipient selection policy (fail closed):
 - Never falls back to deriving recipients from local private keys in `keys.txt`.
 - Rejects `key_groups` and `shamir_threshold` because `age -r` cannot enforce
   SOPS threshold cryptography.
+- Requires invocation from an OpenTofu module directory inside the repository
+  (fails closed if run from outside the repository or from the repository root).
 - Selects only the first `creation_rules` entry whose `path_regex` matches the
   invoking OpenTofu module's relative `terraform.tfstate` path (or an explicit
   catch-all rule without `path_regex`), regardless of rule count, and fails
@@ -36,7 +38,6 @@ except ImportError as exc:
 
 # Matches both classic X25519 (62-char) and post-quantum (age1pq1...) recipients.
 AGE_RECIPIENT_RE = re.compile(r"^age1[0-9a-z]{58,}$")
-DEFAULT_STATE_PATH = "automation/terraform/proxmox/terraform.tfstate"
 
 
 def get_age_key_file() -> Path:
@@ -105,14 +106,20 @@ def _resolve_state_path(repo_root: Path, cwd: Path | None = None) -> str:
     root = repo_root.resolve()
     try:
         rel = current.relative_to(root)
-    except ValueError:
-        return DEFAULT_STATE_PATH
+    except ValueError as exc:
+        raise RuntimeError(
+            f"OpenTofu working directory {current} is outside repository root {root}; "
+            "refusing to guess a .sops.yaml state rule."
+        ) from exc
     if rel == Path("."):
-        return DEFAULT_STATE_PATH
+        raise RuntimeError(
+            f"OpenTofu working directory {current} is the repository root rather than an "
+            "OpenTofu module directory; refusing to guess a .sops.yaml state rule."
+        )
     return (rel / "terraform.tfstate").as_posix()
 
 
-def get_age_recipients(repo_root: Path, state_path: str = DEFAULT_STATE_PATH) -> list[str]:
+def get_age_recipients(repo_root: Path, state_path: str) -> list[str]:
     """Parse configured age recipients strictly from .sops.yaml (fail closed)."""
     sops_config = repo_root / ".sops.yaml"
     if not sops_config.is_file():
