@@ -25,6 +25,72 @@
           - technitium_dns_verify_settings.json.response.hits_https > 0
           - technitium_dns_verify_settings.json.response.hits_http == 0
 
+    - name: Execute converge playbook with --check --diff to verify read-only Technitium settings discovery
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -v
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      become: false
+      register: technitium_dns_verify_check_mode
+      changed_when: false
+
+    - name: Execute converge playbook with drifted forwarders in --check --diff mode to confirm no API write occurs
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -v
+          - -e
+          - >-
+            {{
+              {
+                'technitium_dns_forwarders': ['8.8.8.8'],
+              } | to_json
+            }}
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+      delegate_to: localhost
+      become: false
+      register: technitium_dns_verify_drift_check_mode
+      changed_when: false
+
+    - name: Query mock Technitium settings after --check --diff runs
+      ansible.builtin.uri:
+        url: https://127.0.0.1:53443/api/settings/get
+        method: POST
+        headers:
+          Authorization: "Bearer molecule-test-token-12345"
+        body_format: form-urlencoded
+        body:
+          token: molecule-test-token-12345
+        status_code: 200
+        return_content: true
+      register: technitium_dns_verify_after_check
+      changed_when: false
+
+    - name: Assert --check --diff detected forwarder drift while leaving Technitium settings and HTTP counter unchanged
+      ansible.builtin.assert:
+        that:
+          - "'\"technitium_dns_forwarders_drifted\": false' in technitium_dns_verify_check_mode.stdout"
+          - "'\"technitium_dns_forwarders_drifted\": true' in technitium_dns_verify_drift_check_mode.stdout"
+          - technitium_dns_verify_after_check.json.response.forwarders == ['1.1.1.1', '9.9.9.10']
+          - technitium_dns_verify_after_check.json.response.forwarderProtocol == 'Udp'
+          - technitium_dns_verify_after_check.json.response.hits_http == 0
+
     - name: Exercise explicit HTTP (:5380) fallback pathway via technitium_dns_api_http_fallback
       ansible.builtin.include_role:
         name: technitium_dns

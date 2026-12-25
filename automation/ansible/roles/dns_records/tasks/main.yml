@@ -40,6 +40,7 @@
     return_content: true
   register: dns_records_zones_list
   changed_when: false
+  check_mode: false
   failed_when: (dns_records_zones_list.json.status | default('')) != 'ok'
   no_log: true
 
@@ -96,8 +97,10 @@
     return_content: true
   register: dns_records_zone_records
   changed_when: false
+  check_mode: false
   failed_when: (dns_records_zone_records.json.status | default('')) != 'ok'
   no_log: true
+  when: (dns_records_zone_exists | bool) or (not ansible_check_mode)
 
 - name: Initialize existing active and disabled A record lookup maps
   ansible.builtin.set_fact:
@@ -116,7 +119,12 @@
             ) | sort(attribute='ip')
           })
       }}
-  loop: "{{ dns_records_zone_records.json.response.records | default([], true) }}"
+  loop: >-
+    {{
+      (dns_records_zone_records.json.response.records | default([], true))
+      if not (dns_records_zone_records.skipped | default(false))
+      else []
+    }}
   loop_control:
     label: "{{ item.name | default('unknown') }} ({{ item.type | default('unknown') }})"
   when:
@@ -137,7 +145,12 @@
             ) | sort
           })
       }}
-  loop: "{{ dns_records_zone_records.json.response.records | default([], true) }}"
+  loop: >-
+    {{
+      (dns_records_zone_records.json.response.records | default([], true))
+      if not (dns_records_zone_records.skipped | default(false))
+      else []
+    }}
   loop_control:
     label: "{{ item.name | default('unknown') }} (disabled A)"
   when:

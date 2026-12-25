@@ -115,6 +115,7 @@
     return_content: true
   register: technitium_dns_current_settings
   changed_when: false
+  check_mode: false
   failed_when: (technitium_dns_current_settings.json.status | default('')) != 'ok'
   no_log: true
   when: technitium_dns_configure_settings | bool

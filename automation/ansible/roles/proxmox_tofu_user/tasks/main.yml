@@ -56,6 +56,7 @@
       - which
       - "{{ proxmox_tofu_user_pveum_binary }}"
   changed_when: false
+  check_mode: false
 
 - name: Set derived full Proxmox API token identifier
   ansible.builtin.set_fact:
@@ -73,6 +74,7 @@
       - json
   register: proxmox_tofu_user_roles_cmd
   changed_when: false
+  check_mode: false
 
 - name: Evaluate existing TerraformProvisioner role state
   ansible.builtin.set_fact:
@@ -132,6 +134,7 @@
       - json
   register: proxmox_tofu_user_users_cmd
   changed_when: false
+  check_mode: false
 
 - name: Create OpenTofu Proxmox user when missing
   ansible.builtin.command:
@@ -163,6 +166,7 @@
       - json
   register: proxmox_tofu_user_tokens_cmd
   changed_when: false
+  check_mode: false
 
 - name: Evaluate existing API token state
   ansible.builtin.set_fact:
@@ -206,6 +210,7 @@
   delegate_to: localhost
   become: false
   changed_when: false
+  check_mode: false
   when:
     - proxmox_tofu_user_persist_to_sops | bool
     - proxmox_tofu_user_will_mint_token | bool
@@ -303,7 +308,9 @@
       token_id: "{{ (proxmox_tofu_user_token_add_cmd.stdout | from_json)['full-tokenid'] | default(proxmox_tofu_user_token_full_id) }}"
       token_secret: "{{ (proxmox_tofu_user_token_add_cmd.stdout | from_json).value }}"
   no_log: true
-  when: proxmox_tofu_user_will_mint_token | bool
+  when:
+    - proxmox_tofu_user_will_mint_token | bool
+    - not (proxmox_tofu_user_token_add_cmd.skipped | default(false))
 
 - name: Persist newly minted Proxmox API tokens immediately to SOPS ciphertext on controller
   when: proxmox_tofu_user_persist_to_sops | bool
@@ -393,6 +400,7 @@
       - json
   register: proxmox_tofu_user_acls_cmd
   changed_when: false
+  check_mode: false
 
 - name: Parse Proxmox ACL list
   ansible.builtin.set_fact:
