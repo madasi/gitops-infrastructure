@@ -1,17 +1,22 @@
 # ADR 0006: Multi-Remote Git Synchronization
 
 **Date:** 2026-11-08
+**Updated:** 2026-12-25 (Phase 1 dual push URLs retired; automated GitHub-to-GitLab mirroring active; Forgejo pull-mirror clarified)
 **Status:** Accepted
 
 ## Context
-Following the hybrid hosting strategy (ADR 0004), the repository exists across GitHub (Primary/Portfolio), GitLab SaaS (Secondary), and Forgejo (Internal). We need a mechanism to ensure all remotes remain synchronized so ArgoCD can pull the latest state regardless of upstream availability.
+Following the hybrid hosting strategy ([ADR 0004](0004-source-control-hosting-strategy.md)), the repository spans GitHub (Primary/Portfolio), GitLab SaaS (Secondary one-way mirror), and a planned internal Forgejo instance. We need a reliable, strictly one-way synchronization model so secondary remotes stay current without risking split-brain divergence or bidirectional merge conflicts.
 
 ## Decision
-We will utilize a two-phased synchronization approach:
-* **Phase 1 (Bootstrap):** The local Git configuration on the management workstation will be modified to include multiple push URLs under the `origin` remote. A single `git push` command will push commits to both GitHub and GitLab simultaneously.
-* **Phase 2 (Endgame CI/CD):** Once the cluster is stable, we will implement a GitHub Actions workflow. Pushes will go exclusively to GitHub, which will trigger a webhook/action to automatically mirror the repository state to GitLab and the internal Forgejo instance.
+GitHub (`origin`) is the single canonical source of truth. Bidirectional mirroring is explicitly avoided. Synchronization evolved through two phases:
+
+* **Phase 1 (Bootstrap, Retired):** During initial setup, local Git clones used multiple push URLs under `origin` to push to GitHub and GitLab together. This approach has been retired so local pushes target GitHub `origin` exclusively (with an optional separate `gitlab` remote kept only for explicit manual fallback).
+* **Phase 2 (Active for GitLab; Planned for Forgejo):**
+  * **GitHub to GitLab (Active):** Automated via [`.github/workflows/mirror-gitlab.yml`](../../.github/workflows/mirror-gitlab.yml) on every push to `main` or tag (plus `workflow_dispatch`). Because GitLab's free tier does not include pull mirroring from GitHub, the GitHub Actions workflow uses plain `git` (`git push --follow-tags` with a scoped `GITLAB_MIRROR_TOKEN` secret and `concurrency` serialization) to fast-forward GitLab `main` and tags one-way.
+  * **GitHub to Internal Forgejo (Planned):** Once internal Forgejo is deployed on the homelab LAN, Forgejo will **pull-mirror from GitHub** on a schedule rather than receiving pushes from GitHub Actions, because GitHub-hosted runners cannot reach the private LAN and residential inbound ports remain closed ([ADR 0001](0001-network-topology-ingress-and-external-exposure.md)).
 
 ## Consequences
-* **Positive:** Phase 1 guarantees redundancy from day one without brittle automation blocking the bootstrap process.
-* **Positive:** Phase 2 automates the flow, ensuring ArgoCD can fall back to Forgejo instantly without manual intervention if GitHub experiences an outage.
-* **Negative:** Phase 1 requires the administrator to push from a specifically configured workstation. Phase 2 introduces a dependency on GitHub Actions for internal cluster updates.
+* **Positive:** Every merged PR on GitHub `main` mirrors to GitLab automatically without relying on workstation-specific multi-push URLs or third-party mirroring actions.
+* **Positive:** Strictly one-way mirroring prevents accidental divergent writes on secondary mirrors.
+* **Positive:** Pull-mirroring from Forgejo preserves the zero-open-residential-ports security boundary once internal hosting comes online.
+* **Negative:** Automated GitLab mirroring depends on GitHub Actions availability and maintaining a valid `GITLAB_MIRROR_TOKEN` secret (manual fallback remains possible via an explicit `gitlab` remote if needed).
