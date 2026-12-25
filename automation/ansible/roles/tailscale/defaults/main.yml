@@ -1,9 +1,17 @@
 ---
-# Package installation & service management (official signed OS repos — never curl | bash)
+# Package installation & service management (official signed OS repos; never curl | bash)
 tailscale_install_enabled: true
 tailscale_manage_service: true
 tailscale_service_name: tailscaled
 tailscale_binary: tailscale
+# Pinned SHA-256 digests for Tailscale's official Debian APT archive signing keys
+# keyed by Debian release codename. Pinning verifies signing-key integrity on fresh
+# installs and lets ansible.builtin.get_url exit ok (changed=0) in --check mode
+# despite pkgs.tailscale.com (CloudFront) returning HTTP 200 to HEAD requests.
+# Override tailscale_apt_keyring_sha256 directly if needed after verifying a key rotation.
+tailscale_apt_keyring_sha256_by_release:
+  trixie: "3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39"
+tailscale_apt_keyring_sha256: ""
 
 # Node authentication & daemon flag convergence
 tailscale_configure_node: true

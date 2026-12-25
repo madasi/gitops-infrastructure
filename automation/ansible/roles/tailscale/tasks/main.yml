@@ -80,10 +80,31 @@
         group: root
         mode: '0755'
 
+    - name: Resolve pinned SHA-256 digest for Tailscale APT archive signing key
+      ansible.builtin.set_fact:
+        tailscale_apt_keyring_effective_sha256: >-
+          {{
+            (tailscale_apt_keyring_sha256 | trim)
+            if ((tailscale_apt_keyring_sha256 | trim | length) > 0)
+            else (tailscale_apt_keyring_sha256_by_release[ansible_facts['distribution_release']] | default('') | trim)
+          }}
+
+    - name: Assert pinned SHA-256 digest is configured for Debian release Tailscale APT keyring
+      ansible.builtin.assert:
+        that:
+          - tailscale_apt_keyring_effective_sha256 is regex('^[0-9a-fA-F]{64}$')
+        fail_msg: >-
+          No valid 64-character SHA-256 digest is pinned for Tailscale APT keyring on Debian release
+          '{{ ansible_facts['distribution_release'] }}'. Inspect {{ tailscale_apt_keyring_url }}
+          (for example via `gpg --show-keys`), verify its fingerprint against official Tailscale
+          documentation, and set tailscale_apt_keyring_sha256_by_release['{{ ansible_facts['distribution_release'] }}']
+          or pass -e tailscale_apt_keyring_sha256=<sha256>.
+
     - name: Download official Tailscale APT archive signing key
       ansible.builtin.get_url:
         url: "{{ tailscale_apt_keyring_url }}"
         dest: "{{ tailscale_apt_keyring_path }}"
+        checksum: "sha256:{{ tailscale_apt_keyring_effective_sha256 }}"
         owner: root
         group: root
         mode: '0644'
