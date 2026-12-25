@@ -34,6 +34,7 @@
           - "{{ playbook_dir }}/converge.yml"
           - --check
           - --diff
+          - -v
       environment:
         ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
         ANSIBLE_VARS_ENABLED: host_group_vars
@@ -51,6 +52,7 @@
           - "{{ playbook_dir }}/converge.yml"
           - --check
           - --diff
+          - -v
           - -e
           - >-
             {{
@@ -80,9 +82,11 @@
       register: technitium_dns_verify_after_check
       changed_when: false
 
-    - name: Assert --check --diff runs left Technitium forwarders and HTTP counter unchanged
+    - name: Assert --check --diff detected forwarder drift while leaving Technitium settings and HTTP counter unchanged
       ansible.builtin.assert:
         that:
+          - "'\"technitium_dns_forwarders_drifted\": false' in technitium_dns_verify_check_mode.stdout"
+          - "'\"technitium_dns_forwarders_drifted\": true' in technitium_dns_verify_drift_check_mode.stdout"
           - technitium_dns_verify_after_check.json.response.forwarders == ['1.1.1.1', '9.9.9.10']
           - technitium_dns_verify_after_check.json.response.forwarderProtocol == 'Udp'
           - technitium_dns_verify_after_check.json.response.hits_http == 0

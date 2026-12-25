@@ -88,6 +88,7 @@
           - "{{ playbook_dir }}/converge.yml"
           - --check
           - --diff
+          - -v
       environment:
         ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
         ANSIBLE_VARS_ENABLED: host_group_vars
@@ -105,6 +106,7 @@
           - "{{ playbook_dir }}/converge.yml"
           - --check
           - --diff
+          - -v
           - -e
           - >-
             {{
@@ -130,9 +132,13 @@
         path: /var/lib/proxmox-tofu-user-persist-pending
       register: proxmox_tofu_user_verify_check_marker
 
-    - name: Assert --check --diff runs left token sequence and marker state unchanged
+    - name: Assert --check --diff runs detected steady-state vs rotation intent without mutating state
       ansible.builtin.assert:
         that:
+          - "'\"proxmox_tofu_user_will_mint_token\": false' in proxmox_tofu_user_verify_check_mode.stdout"
+          - "'\"proxmox_tofu_user_will_mint_token\": true' in proxmox_tofu_user_verify_rotate_check_mode.stdout"
+          - "'Command would have run if not in check mode' in proxmox_tofu_user_verify_rotate_check_mode.stdout"
+          - "'changed=1' in proxmox_tofu_user_verify_rotate_check_mode.stdout"
           - proxmox_tofu_user_verify_check_state.token_seq == 1
           - not proxmox_tofu_user_verify_check_marker.stat.exists
       vars:

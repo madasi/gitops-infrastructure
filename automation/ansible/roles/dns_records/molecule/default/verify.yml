@@ -77,6 +77,7 @@
           - "{{ playbook_dir }}/converge.yml"
           - --check
           - --diff
+          - -v
       environment:
         ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
         ANSIBLE_VARS_ENABLED: host_group_vars
@@ -94,6 +95,7 @@
           - "{{ playbook_dir }}/converge.yml"
           - --check
           - --diff
+          - -v
           - -e
           - >-
             {{
@@ -132,9 +134,14 @@
       register: dns_records_verify_after_check
       changed_when: false
 
-    - name: Assert --check --diff runs left k8s-vip A record unchanged
+    - name: Assert --check --diff detected k8s-vip drift without mutating records
       ansible.builtin.assert:
         that:
+          - "'\"dns_records_zone_exists\": true' in dns_records_verify_check_mode.stdout"
+          - "'\"k8s-vip.inside.madasi.com\": [{\"ip\": \"192.168.1.60\", \"ttl\": 300}]' in dns_records_verify_check_mode.stdout"
+          - "'ok: [debian-13] => (item=k8s-vip.inside.madasi.com)' not in dns_records_verify_check_mode.stdout"
+          - "'ok: [debian-13] => (item=k8s-vip.inside.madasi.com)' in dns_records_verify_drift_check_mode.stdout"
+          - "'ok: [debian-13] => (item=pve-dell01.inside.madasi.com)' not in dns_records_verify_drift_check_mode.stdout"
           - >-
             (
               dns_records_verify_after_check.json.response.records
