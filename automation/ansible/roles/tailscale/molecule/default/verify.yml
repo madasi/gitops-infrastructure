@@ -108,18 +108,22 @@
       environment:
         ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
         ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
       delegate_to: localhost
       become: false
       when: inventory_hostname == ansible_play_hosts[0]
       register: tailscale_verify_check_mode
       changed_when: false
 
-    - name: Assert steady-state --check --diff inspected Running state with no preference or tag drift
+    - name: Assert steady-state --check --diff inspected Running state with zero changes and no drift
       ansible.builtin.assert:
         that:
           - "'\"tailscale_backend_state\": \"Running\"' in tailscale_verify_check_mode.stdout"
           - "'\"tailscale_prefs_drifted\": false' in tailscale_verify_check_mode.stdout"
           - "'\"tailscale_tags_drifted\": false' in tailscale_verify_check_mode.stdout"
+          - tailscale_verify_check_mode.stdout is regex('debian-13\s+:\s+ok=\d+\s+changed=0')
+          - tailscale_verify_check_mode.stdout is regex('rocky-9\s+:\s+ok=\d+\s+changed=0')
       when: inventory_hostname == ansible_play_hosts[0]
 
     - name: Read mock tailscale state after --check --diff run
@@ -181,6 +185,29 @@
           - (tailscale_authkey_days_remaining | int) < 0
       vars:
         tailscale_verify_healed: "{{ tailscale_verify_healed_raw.content | b64decode | from_json }}"
+
+    - name: Verify Debian APT keyring download fails closed when no valid SHA-256 digest is pinned
+      when: ansible_facts['os_family'] == 'Debian'
+      block:
+        - name: Invoke tailscale install block with unpinned Debian keyring digest
+          ansible.builtin.include_role:
+            name: tailscale
+          vars:
+            tailscale_install_enabled: true
+            tailscale_manage_service: false
+            tailscale_configure_node: false
+            tailscale_sysctl_apply: false
+            tailscale_apt_keyring_sha256_by_release: {}
+            tailscale_apt_keyring_sha256: ""
+
+        - name: Fail if missing Tailscale APT keyring SHA-256 digest was accepted
+          ansible.builtin.fail:
+            msg: "tailscale role unexpectedly accepted an unpinned Debian APT keyring SHA-256 digest"
+      rescue:
+        - name: Confirm missing keyring SHA-256 assertion fired cleanly
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pinned SHA-256 digest is configured for Debian release Tailscale APT keyring'
 
     - name: Verify malformed tailscale_authkey_expires fails fast
       block:
