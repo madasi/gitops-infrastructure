@@ -114,3 +114,23 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | **Principal** | Local Linux user `ansible` with SSH public-key authentication and password-protected `sudo` (`ansible_become_pass` in `secrets.sops.yaml`) |
 | **Code Authority** | `automation/ansible/roles/admin_access/` |
 | **Hardening** | Passwordless `sudo` (`NOPASSWD`) is **denied** by default; `PermitRootLogin no` and `PasswordAuthentication no` are enforced via `/etc/ssh/sshd_config.d/99-admin-access-hardening.conf` only after verifying SSH key presence, `sudo` access, and `sshd -t`. |
+
+---
+
+## 5. GitHub Actions CI & GitLab Mirror (`GITHUB_TOKEN` & `GITLAB_MIRROR_TOKEN`)
+
+| Attribute | Value |
+| :--- | :--- |
+| **Principals** | Ephemeral workflow `GITHUB_TOKEN` (GitHub Actions CI) and scoped GitLab access token `GITLAB_MIRROR_TOKEN` paired with `GITLAB_REPO_URL` (GitHub Actions repository secrets) |
+| **Code Authority** | `.github/workflows/ansible-validation.yml` and `.github/workflows/mirror-gitlab.yml` ([ADR 0006](../adr/0006-multi-remote-git-synchronization.md)) |
+| **Secret Storage** | GitHub Actions encrypted repository secrets (never committed to Git or SOPS files); checkout steps enforce `persist-credentials: false` |
+| **Rotation** | Rotate `GITLAB_MIRROR_TOKEN` in GitLab and update the GitHub Actions repository secret before expiry or immediately upon suspected exposure |
+
+### Granted & Excluded Scopes
+
+| Scope / Setting | Status | Rationale |
+| :--- | :--- | :--- |
+| `GITHUB_TOKEN` (`contents: read`) | **Granted** | Minimum read-only checkout scope required by CI validation (`ansible-validation.yml`) and mirror checkout (`mirror-gitlab.yml`) |
+| `GITLAB_MIRROR_TOKEN` (`write_repository` on target GitLab mirror repo) | **Granted** | Required by `mirror-gitlab.yml` to fast-forward `main` and reachable annotated tags one-way via `git push --follow-tags` |
+| `GITHUB_TOKEN` write scopes (`contents: write`, `pull-requests: write`) | **Denied** | CI workflows never mutate the canonical GitHub repository or post automated PR comments (`GITLEAKS_ENABLE_COMMENTS: false`) |
+| Force-push (`--force`) or bidirectional mirroring to/from GitLab | **Denied** | Preserves GitHub as the sole canonical source of truth and fails safely on non-fast-forward history |
