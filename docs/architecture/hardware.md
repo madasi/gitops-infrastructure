@@ -12,7 +12,7 @@ Consumer laptops repurposed as independent, standalone Proxmox VE 9.x hypervisor
 
 ### Physical & BIOS Hardening Checklist (Per Node)
 * **Battery Safety:** External removable battery pack removed on the Dell Inspiron 3542 laptops (`pve-dell01`, `pve-dell02`) to eliminate thermal swelling risk under 24/7 AC operation.
-* **BIOS Settings:** Intel Virtualization Technology (`VT-x` / `VT-d`) enabled; **AC Recovery / Power After AC Loss** set to `Power On` for unattended recovery after power flickers; discrete GPU disabled in BIOS on `pve-acer` to lower thermal load.
+* **BIOS Settings:** Intel Virtualization Technology (`VT-x` / `VT-d`) enabled; **AC Recovery / Power After AC Loss** set to `Power On` for unattended recovery after power flickers; keep the discrete GPU enabled on `pve-acer` for planned local LLM and/or Jellyfin hardware transcoding workloads on `docker-01`.
 * **Host OS Baseline:** Proxmox VE 9.x (Debian 13 `trixie`) installed on `ext4` (avoiding ZFS ARC RAM overhead on 8 GB hosts), with `HandleLidSwitch=ignore` and `HandleLidSwitchExternalPower=ignore` configured via `/etc/systemd/logind.conf.d/10-proxmox-lid-ignore.conf`.
 
 ## Management Workstations
