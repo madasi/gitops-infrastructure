@@ -85,11 +85,11 @@ Automation credentials naturally accumulate permissions over time if privileges 
 
 ---
 
-## 3. Tailscale Out-of-Band Mesh (`tag:server` + `tailscale_authkey`)
+## 3. Tailscale Out-of-Band Mesh (`tag:server`, `tag:edge`, and `tailscale_authkey`)
 
 | Attribute | Value |
 | :--- | :--- |
-| **Principal** | Reusable, tag-scoped auth key (`tag:server`) for initial node join; authenticated node identity thereafter |
+| **Principal** | Reusable, tag-scoped auth key (`tag:server`) for internal node join; single-use, non-reusable, tag-scoped auth key (`tag:edge`) for public edge gateway join; authenticated node identity thereafter |
 | **Code Authority** | `automation/ansible/roles/tailscale/` and `automation/ansible/inventory/host_vars/pve-dell01.yml` |
 | **Secret Storage** | `secrets.sops.yaml` (`tailscale_authkey` + optional encrypted `tailscale_authkey_expires: "YYYY-MM-DD"`) |
 | **Lifecycle / Expiry** | Tailscale caps standard auth keys at **90 days**. Already-connected nodes converge day-2 flags via `tailscale set` without needing `tailscale_authkey`; `tailscale_authkey_expires` emits a warning within 14 days of expiry (or once expired) so DR bootstrap rot is caught early. Future upgrade path: Tailscale OAuth clients (`tskey-client-...`) for non-expiring ephemeral key minting once fleet size justifies it. |
@@ -98,7 +98,8 @@ Automation credentials naturally accumulate permissions over time if privileges 
 
 | Capability / Flag | Status | Rationale |
 | :--- | :--- | :--- |
-| `--advertise-tags=tag:server` | **Granted** | Binds infrastructure hosts to least-privilege Tailscale ACL rules in `policy.hujson` |
+| `--advertise-tags=tag:server` | **Granted (internal hosts)** | Binds internal infrastructure hosts to least-privilege Tailscale ACL rules in `policy.hujson` |
+| `--advertise-tags=tag:edge` | **Granted (edge gateway only)** | Single-use non-reusable join key. Live `policy.hujson` grants `autogroup:admin` inbound `tcp:22` and Tailscale SSH for `ansible` only, with zero outbound grants to `192.168.1.0/24` or `tag:server` and no `autoApprovers` routes |
 | `--ssh=true` | **Granted** | Enables Tailscale SSH for out-of-band administrative recovery |
 | `--accept-dns=false` | **Granted** | Preserves host/internal DNS ownership (`inside.madasi.com`) without Tailscale overriding `/etc/resolv.conf` |
 | `--advertise-routes=192.168.1.0/24` + IPv4/IPv6 forwarding | **Granted on `pve-dell01` only** | Dedicated primary subnet router declared in `inventory/host_vars/pve-dell01.yml`; disabled by default on all other hosts |
@@ -134,3 +135,43 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | `GITLAB_MIRROR_TOKEN` (`write_repository` on target GitLab mirror repo) | **Granted** | Required by `mirror-gitlab.yml` to fast-forward `main` and reachable annotated tags one-way via `git push --follow-tags` |
 | `GITHUB_TOKEN` write scopes (`contents: write`, `pull-requests: write`) | **Denied** | CI workflows never mutate the canonical GitHub repository or post automated PR comments (`GITLEAKS_ENABLE_COMMENTS: false`) |
 | Force-push (`--force`) or bidirectional mirroring to/from GitLab | **Denied** | Preserves GitHub as the sole canonical source of truth and fails safely on non-fast-forward history |
+
+---
+
+## 6. GCP OpenTofu Service Account (`tofu-homelab`)
+
+| Attribute | Value |
+| :--- | :--- |
+| **Principal** | Dedicated GCP service account `tofu-homelab` (project-scoped JSON key) |
+| **Code Authority** | `automation/terraform/modules/gcp-edge/` (invoked from private environment root stacks) |
+| **Secret Storage** | Encrypted with post-quantum `age` in a dedicated SOPS secret file inside **Flint Quill** (the private environment companion repository), isolated from Ansible `group_vars/all/` |
+| **Rotation** | Rotate on suspected exposure or annual review via `gcloud iam service-accounts keys create` and `delete` |
+
+### Granted & Excluded Scopes
+
+| Role / Capability | Status | Rationale |
+| :--- | :--- | :--- |
+| `roles/compute.instanceAdmin.v1` | **Granted** | Required by `google_compute_instance` and boot disk lifecycle management |
+| `roles/compute.networkAdmin` | **Granted** | Required by `google_compute_network`, `google_compute_subnetwork`, and `google_compute_address` |
+| `roles/compute.securityAdmin` | **Granted** | Required by `google_compute_firewall` rules (`80/443/tcp`, `51820/udp`, IAP SSH, optional bootstrap SSH) |
+| `roles/owner`, `roles/editor`, Billing, IAM Admin | **Denied** | Prevents OpenTofu from modifying billing, project-level IAM policies, or unrelated GCP services |
+| Default Compute Engine SA attached to edge VM | **Denied** | `google_compute_instance.edge` deliberately omits `service_account` so the internet-facing VM holds zero GCP API credentials |
+
+---
+
+## 7. Gandi LiveDNS Personal Access Token
+
+| Attribute | Value |
+| :--- | :--- |
+| **Principal** | Domain-scoped Gandi Personal Access Token (PAT) |
+| **Code Authority** | `automation/terraform/modules/gcp-edge/` (`gandi_livedns_record` resources) |
+| **Secret Storage** | Encrypted with post-quantum `age` in a dedicated SOPS secret file inside **Flint Quill** (the private environment companion repository); never placed on the edge VM (Traefik uses HTTP-01 challenges) |
+| **Rotation** | Annual max-expiry token rotation via Gandi User Settings -> Personal Access Tokens |
+
+### Granted & Excluded Scopes
+
+| Permission | Status | Rationale |
+| :--- | :--- | :--- |
+| **Manage domain name technical configurations** (single target public domain) | **Granted** | Required by `go-gandi/gandi` to manage `A` and `AAAA` LiveDNS records for the edge gateway and proxied public apps |
+| Billing, renewals, domain transfers, other domains | **Denied** | Limits blast radius strictly to DNS records of the single managed public domain |
+| Domain ownership verification record checkbox | **Denied** | Unneeded subset; LiveDNS technical configuration already covers `A`/`AAAA` CRUD |

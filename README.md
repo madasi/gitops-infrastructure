@@ -22,7 +22,7 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 
 ## Repository Structure
 
-* `automation/terraform/` — OpenTofu HCL definitions for Proxmox LXC containers and Rocky Linux 10 VMs.
+* `automation/terraform/` - OpenTofu HCL definitions for Proxmox LXC containers, Rocky Linux 10 VMs, and reusable cloud/DNS edge modules (`modules/gcp-edge/`, `examples/gcp-edge/`).
 * `automation/ansible/` — Playbooks, roles, and SOPS-integrated `inventory/group_vars` for host hardening, networking, and cluster bootstrap (see [automation/ansible/README.md](automation/ansible/README.md) for invocation and Molecule testing).
 * `docs/adr/` — Architecture Decision Records (`0000`–`0014`) documenting architectural choices, trade-offs, and superseding updates.
 * `docs/architecture/` — Hardware inventory, IPAM/network topology, secrets management, and disaster recovery runbooks.
@@ -34,7 +34,7 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 GitHub Actions validates every pull request and push to `main` using read-only checks (CI never deploys infrastructure or decrypts SOPS secrets):
 * Secret scanning (Gitleaks) and SOPS ciphertext metadata verification
 * YAML linting (`yamllint`), Ansible syntax checks, and strict `ansible-lint`
-* OpenTofu formatting (`tofu fmt -check`) and configuration validation (`tofu validate`)
+* OpenTofu formatting (`tofu fmt -check`), validation (`tofu validate`), `tflint`, and `trivy config` security scanning
 
 ## Deployment & Evolution Pipeline
 

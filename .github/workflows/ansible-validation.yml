@@ -70,18 +70,63 @@ jobs:
       - name: Check formatting
         run: tofu fmt -check -recursive automation/terraform/
 
-      - name: Initialize providers without backend
-        working-directory: automation/terraform/proxmox
-        run: tofu init -backend=false -input=false -lockfile=readonly
-
       - name: Provide validation-only SSH key fixture
         run: |
           mkdir -p "$HOME/.ssh"
           printf '%s\n' 'validation-only-placeholder' > "$HOME/.ssh/id_homelab.pub"
 
-      - name: Validate configuration
-        working-directory: automation/terraform/proxmox
-        run: tofu validate -no-color
+      - name: Initialize and validate all OpenTofu root directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r lockfile; do
+            root_dir="$(dirname "${lockfile}")"
+            found=$((found + 1))
+            echo "=== Validating OpenTofu root: ${root_dir} ==="
+            tofu -chdir="${root_dir}" init -backend=false -input=false -lockfile=readonly
+            tofu -chdir="${root_dir}" validate -no-color
+          done < <(find automation/terraform -name '.terraform.lock.hcl' -not -path '*/.terraform/*' | sort)
+          if [ "${found}" -eq 0 ]; then
+            echo "No OpenTofu root directories containing .terraform.lock.hcl found." >&2
+            exit 1
+          fi
+          echo "Validated ${found} OpenTofu root director(ies)."
+
+      - name: Install checksum-verified tflint and trivy
+        shell: bash
+        run: |
+          set -euo pipefail
+          install_dir="${RUNNER_TEMP}/tofu-linters"
+          mkdir -p "${install_dir}"
+
+          tflint_version="0.66.0"
+          tflint_zip="tflint_linux_amd64.zip"
+          tflint_sha256="22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e"
+          curl -fsSL \
+            "https://github.com/terraform-linters/tflint/releases/download/v${tflint_version}/${tflint_zip}" \
+            -o "${RUNNER_TEMP}/${tflint_zip}"
+          printf '%s  %s\n' "${tflint_sha256}" "${RUNNER_TEMP}/${tflint_zip}" | sha256sum -c -
+          unzip -q -o "${RUNNER_TEMP}/${tflint_zip}" tflint -d "${install_dir}"
+          chmod +x "${install_dir}/tflint"
+
+          trivy_version="0.77.0"
+          trivy_tar="trivy_${trivy_version}_Linux-64bit.tar.gz"
+          trivy_sha256="c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+          curl -fsSL \
+            "https://github.com/aquasecurity/trivy/releases/download/v${trivy_version}/${trivy_tar}" \
+            -o "${RUNNER_TEMP}/${trivy_tar}"
+          printf '%s  %s\n' "${trivy_sha256}" "${RUNNER_TEMP}/${trivy_tar}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${trivy_tar}" -C "${install_dir}" trivy
+          chmod +x "${install_dir}/trivy"
+
+          echo "${install_dir}" >> "${GITHUB_PATH}"
+
+      - name: Run tflint
+        run: tflint --recursive --chdir=automation/terraform
+
+      - name: Run trivy config scan
+        run: trivy config --exit-code 1 --severity HIGH,CRITICAL --skip-check-update automation/terraform/
 
   ansible-validation:
     name: Ansible Syntax & Lint
