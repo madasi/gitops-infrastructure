@@ -13,5 +13,5 @@ galaxy_info:
         - trixie
     - name: EL
       versions:
-        - "9"
+        - "10"
 dependencies: []

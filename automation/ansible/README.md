@@ -53,7 +53,7 @@ ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rota
 
 ### Tailscale Notes (`playbooks/deploy-tailscale.yaml`)
 
-- **Native signed packages & pinned APT keyring SHA-256:** `tailscale` installs from Tailscale's official signed APT (Debian 13 `trixie`) and DNF (Rocky Linux 9) repositories, never via `tailscale.com/install.sh`. On Debian, the APT archive signing key download is pinned by SHA-256 in `tailscale_apt_keyring_sha256_by_release` (failing closed on mismatch or unpinned releases, and allowing `ansible-playbook --check --diff` to report `changed=0` cleanly). If Tailscale rotates its signing key, inspect and verify the new key's GPG fingerprint against official Tailscale announcements before updating the pin (or overriding via `-e tailscale_apt_keyring_sha256=<sha256>`):
+- **Native signed packages & pinned APT keyring SHA-256:** `tailscale` installs from Tailscale's official signed APT (Debian 13 `trixie`) and DNF (Rocky Linux 10) repositories, never via `tailscale.com/install.sh`. On Debian, the APT archive signing key download is pinned by SHA-256 in `tailscale_apt_keyring_sha256_by_release` (failing closed on mismatch or unpinned releases, and allowing `ansible-playbook --check --diff` to report `changed=0` cleanly). If Tailscale rotates its signing key, inspect and verify the new key's GPG fingerprint against official Tailscale announcements before updating the pin (or overriding via `-e tailscale_apt_keyring_sha256=<sha256>`):
   ```bash
   curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg -o /tmp/tailscale-keyring.gpg
   gpg --show-keys --with-fingerprint /tmp/tailscale-keyring.gpg

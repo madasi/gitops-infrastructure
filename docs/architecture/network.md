@@ -20,11 +20,11 @@ Core infrastructure nodes are assigned static IP addresses in `192.168.1.0/26` (
 | `pve-acer` | Proxmox Host (Heavy Compute Host) | Bare Metal (PVE 9.x) | `192.168.1.41` | Planned |
 | `pve-dell02` | Proxmox Host (Secondary Worker Host) | Bare Metal (PVE 9.x) | `192.168.1.42` | Planned |
 | `pangolin-client` | Reverse Tunnel Connector (Newt) | LXC on `pve-acer` | `192.168.1.46` | Planned |
-| `k8s-cp01` | Kubernetes Control Plane (Dedicated) | Rocky Linux 9 VM (`pve-dell01`) | `192.168.1.50` | Planned |
-| `k8s-node01` | Kubernetes Worker 01 | Rocky Linux 9 VM (`pve-acer`) | `192.168.1.51` | Planned |
-| `k8s-node02` | Kubernetes Worker 02 | Rocky Linux 9 VM (`pve-dell02`) | `192.168.1.52` | Planned |
+| `k8s-cp01` | Kubernetes Control Plane (Dedicated) | Rocky Linux 10 VM (`pve-dell01`) | `192.168.1.50` | Planned |
+| `k8s-node01` | Kubernetes Worker 01 | Rocky Linux 10 VM (`pve-acer`) | `192.168.1.51` | Planned |
+| `k8s-node02` | Kubernetes Worker 02 | Rocky Linux 10 VM (`pve-dell02`) | `192.168.1.52` | Planned |
 | `dns-primary` | Primary DNS & DHCP (Technitium) | LXC on `pve-dell01` | `192.168.1.53` | Active |
-| `docker-01` | Standalone Docker / Compose Host | Rocky Linux 9 VM (`pve-acer`) | `192.168.1.54` | Planned |
+| `docker-01` | Standalone Docker / Compose Host | Rocky Linux 10 VM (`pve-acer`) | `192.168.1.54` | Planned |
 
 ## Out-of-Band & Ingress Routing
 * **Public Ingress (`*.madasi.com`):** External HTTPS traffic routes through a GCP Free Tier (`e2-micro`) instance running Pangolin, tunneling via outbound WireGuard into the internal Kubernetes ingress layer with zero open residential ports.

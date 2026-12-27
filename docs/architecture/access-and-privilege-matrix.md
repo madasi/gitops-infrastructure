@@ -37,10 +37,10 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | `Sys.Modify` | `bpg/proxmox` — required for LXC container `features` (e.g., `nesting = true`) and certain guest host-level options | 2026-12-22 | `bpg/proxmox` no longer requires `Sys.Modify` for unprivileged LXC `nesting` / cloud-init attributes |
 | `VM.Allocate` | `bpg/proxmox` — create and destroy VMs and LXC containers | 2026-12-22 | Never while OpenTofu manages guest lifecycle |
 | `VM.Audit` | `bpg/proxmox` — read guest configuration and runtime state during `tofu plan`/`refresh` | 2026-12-22 | Never while OpenTofu manages guests |
-| `VM.Clone` | `bpg/proxmox` — clone Rocky Linux 9 cloud-init VM templates into Kubernetes and Docker VMs | 2026-12-22 | VMs are no longer provisioned by cloning templates |
+| `VM.Clone` | `bpg/proxmox` — clone Rocky Linux 10 cloud-init VM templates into Kubernetes and Docker VMs | 2026-12-22 | VMs are no longer provisioned by cloning templates |
 | `VM.Config.CDROM` | `bpg/proxmox` — attach/detach cloud-init drives and ISO media on VMs | 2026-12-22 | Cloud-init CD-ROM drives are no longer attached to VMs |
 | `VM.Config.CPU` | `bpg/proxmox` — set vCPU cores, sockets, and CPU type on VMs and LXCs | 2026-12-22 | Never while OpenTofu manages guest compute |
-| `VM.Config.Cloudinit` | `bpg/proxmox` — configure cloud-init user, SSH keys, IP, and DNS on Rocky Linux 9 VMs | 2026-12-22 | Cloud-init is no longer used for VM bootstrap |
+| `VM.Config.Cloudinit` | `bpg/proxmox` — configure cloud-init user, SSH keys, IP, and DNS on Rocky Linux 10 VMs | 2026-12-22 | Cloud-init is no longer used for VM bootstrap |
 | `VM.Config.Disk` | `bpg/proxmox` — add, resize, and manage VM disks and LXC rootfs mounts | 2026-12-22 | Never while OpenTofu manages guest disks |
 | `VM.Config.HWType` | `bpg/proxmox` — configure machine type, QEMU guest agent, SCSI controller, and VGA/serial hardware | 2026-12-22 | Never while OpenTofu manages QEMU VMs |
 | `VM.Config.Memory` | `bpg/proxmox` — configure dedicated and balloon memory on VMs and LXCs | 2026-12-22 | Never while OpenTofu manages guest memory |

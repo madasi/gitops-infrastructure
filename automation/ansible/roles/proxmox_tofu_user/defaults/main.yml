@@ -42,7 +42,7 @@ proxmox_tofu_user_role_privileges:
   - Sys.Modify                  # Why: Required by bpg/proxmox for LXC features (e.g. nesting) and guest host options
   - VM.Allocate                 # Why: Create and destroy VMs and LXC containers
   - VM.Audit                    # Why: Read VM and LXC config/state during plan and refresh
-  - VM.Clone                    # Why: Clone Rocky Linux 9 cloud-init templates into guest VMs
+  - VM.Clone                    # Why: Clone Rocky Linux 10 cloud-init templates into guest VMs
   - VM.Config.CDROM             # Why: Attach/detach cloud-init and ISO media on VMs
   - VM.Config.CPU               # Why: Configure vCPU cores, sockets, and CPU type
   - VM.Config.Cloudinit         # Why: Configure cloud-init user, SSH keys, IP, and DNS on VMs
