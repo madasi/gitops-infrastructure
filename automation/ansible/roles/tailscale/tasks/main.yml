@@ -174,20 +174,174 @@
   tags:
     - config
 
-- name: Configure IPv4 and IPv6 forwarding sysctls for Tailscale subnet router
-  ansible.posix.sysctl:
-    name: "{{ item }}"
-    value: "1"
-    state: present
-    sysctl_file: "{{ tailscale_sysctl_file }}"
-    sysctl_set: "{{ tailscale_sysctl_apply | bool }}"
-    reload: "{{ tailscale_sysctl_apply | bool }}"
-  loop:
-    - net.ipv4.ip_forward
-    - net.ipv6.conf.all.forwarding
+- name: Configure IPv4 and IPv6 forwarding and IPv6 SLAAC sysctls for Tailscale subnet router
   when: tailscale_ip_forwarding_effective | bool
   tags:
     - config
+  block:
+    - name: Validate tailscale_ipv6_slaac_interfaces is a list
+      ansible.builtin.assert:
+        that:
+          - tailscale_ipv6_slaac_interfaces is sequence
+          - tailscale_ipv6_slaac_interfaces is not string
+          - tailscale_ipv6_slaac_interfaces is not mapping
+        fail_msg: >-
+          tailscale_ipv6_slaac_interfaces must be a list of network interface names.
+      when: tailscale_preserve_ipv6_slaac | bool
+
+    - name: Validate tailscale_ipv6_slaac_interfaces entries are valid interface names
+      ansible.builtin.assert:
+        that:
+          - >-
+            (tailscale_ipv6_slaac_interfaces | select('string') | list | length)
+            == (tailscale_ipv6_slaac_interfaces | length)
+          - >-
+            (tailscale_ipv6_slaac_interfaces | map('trim') | select('regex', '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$') | list | length)
+            == (tailscale_ipv6_slaac_interfaces | length)
+          - >-
+            (tailscale_ipv6_slaac_interfaces | map('trim') | select('in', ['all', 'default']) | list | length)
+            == 0
+        fail_msg: >-
+          Each entry in tailscale_ipv6_slaac_interfaces must match ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$
+          and must not be a reserved sysctl pseudo-interface ('all' or 'default').
+      when:
+        - tailscale_preserve_ipv6_slaac | bool
+        - (tailscale_ipv6_slaac_interfaces | length) > 0
+
+    - name: Resolve candidate IPv6 SLAAC interfaces for Tailscale subnet router
+      ansible.builtin.set_fact:
+        tailscale_ipv6_slaac_explicit: >-
+          {{
+            (tailscale_preserve_ipv6_slaac | bool)
+            and ((tailscale_ipv6_slaac_interfaces | length) > 0)
+          }}
+        tailscale_ipv6_slaac_candidates: >-
+          {{
+            []
+            if not (tailscale_preserve_ipv6_slaac | bool)
+            else (
+              (tailscale_ipv6_slaac_interfaces | map('trim') | unique | list)
+              if ((tailscale_ipv6_slaac_interfaces | length) > 0)
+              else (
+                [
+                  ((ansible_facts.get('default_ipv6') or {}).get('interface', '') | string | trim),
+                  ((ansible_facts.get('default_ipv4') or {}).get('interface', '') | string | trim),
+                ] | reject('equalto', '') | unique | list
+              )
+            )
+          }}
+
+    - name: Probe live per-interface IPv6 accept_ra values for Tailscale subnet router
+      ansible.builtin.command:
+        argv:
+          - "{{ tailscale_sysctl_binary }}"
+          - -n
+          - "net/ipv6/conf/{{ item }}/accept_ra"
+      loop: "{{ tailscale_ipv6_slaac_candidates }}"
+      register: tailscale_live_accept_ra_probes
+      changed_when: false
+      check_mode: false
+      failed_when: >-
+        (tailscale_live_accept_ra_probes.rc | default(1) | int) != 0
+        and ('cannot stat' not in (tailscale_live_accept_ra_probes.stderr | default('') | lower))
+        and ('unknown key' not in (tailscale_live_accept_ra_probes.stderr | default('') | lower))
+      when:
+        - tailscale_preserve_ipv6_slaac | bool
+        - tailscale_sysctl_apply | bool
+        - (tailscale_ipv6_slaac_candidates | length) > 0
+
+    - name: Compute persisted and live-apply IPv6 SLAAC interface lists
+      ansible.builtin.set_fact:
+        tailscale_ipv6_slaac_persist_interfaces: >-
+          {{
+            []
+            if (not (tailscale_preserve_ipv6_slaac | bool) or (tailscale_ipv6_slaac_candidates | length) == 0)
+            else (
+              tailscale_ipv6_slaac_candidates
+              if ((tailscale_ipv6_slaac_explicit | bool) or not (tailscale_sysctl_apply | bool))
+              else (
+                tailscale_live_accept_ra_probes.results | default([])
+                | selectattr('rc', 'equalto', 0)
+                | rejectattr('stdout', 'regex', '^\s*0\s*$')
+                | map(attribute='item')
+                | list
+              )
+            )
+          }}
+        tailscale_ipv6_slaac_live_apply_interfaces: >-
+          {{
+            []
+            if (
+              not (tailscale_preserve_ipv6_slaac | bool)
+              or not (tailscale_sysctl_apply | bool)
+              or (tailscale_ipv6_slaac_candidates | length) == 0
+            )
+            else (
+              (
+                tailscale_live_accept_ra_probes.results | default([])
+                | selectattr('rc', 'equalto', 0)
+                | rejectattr('stdout', 'regex', '^\s*2\s*$')
+                | map(attribute='item')
+                | list
+              )
+              if (tailscale_ipv6_slaac_explicit | bool)
+              else (
+                tailscale_live_accept_ra_probes.results | default([])
+                | selectattr('rc', 'equalto', 0)
+                | rejectattr('stdout', 'regex', '^\s*[02]\s*$')
+                | map(attribute='item')
+                | list
+              )
+            )
+          }}
+
+    - name: Render Tailscale subnet router sysctl drop-in atomically
+      ansible.builtin.template:
+        src: 99-tailscale.conf.j2
+        dest: "{{ tailscale_sysctl_file }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Apply live per-interface IPv6 accept_ra=2 before enabling IPv6 forwarding
+      ansible.builtin.command:
+        argv:
+          - "{{ tailscale_sysctl_binary }}"
+          - -w
+          - "net/ipv6/conf/{{ item }}/accept_ra=2"
+      loop: "{{ tailscale_ipv6_slaac_live_apply_interfaces }}"
+      changed_when: true
+      when:
+        - tailscale_sysctl_apply | bool
+        - (tailscale_ipv6_slaac_live_apply_interfaces | length) > 0
+
+    - name: Query live kernel IP forwarding sysctl values before enabling forwarding
+      ansible.builtin.command:
+        argv:
+          - "{{ tailscale_sysctl_binary }}"
+          - -n
+          - "{{ item }}"
+      loop:
+        - net.ipv4.ip_forward
+        - net.ipv6.conf.all.forwarding
+      register: tailscale_live_forwarding_enable
+      changed_when: false
+      check_mode: false
+      when: tailscale_sysctl_apply | bool
+
+    - name: Enable live IPv4 and IPv6 forwarding sysctls when not already 1
+      ansible.builtin.command:
+        argv:
+          - "{{ tailscale_sysctl_binary }}"
+          - -w
+          - "{{ item.item }}=1"
+      loop: "{{ tailscale_live_forwarding_enable.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+      changed_when: true
+      when:
+        - tailscale_sysctl_apply | bool
+        - (item.stdout | trim) != '1'
 
 - name: Remove Tailscale forwarding sysctl drop-in when host is not a subnet router
   ansible.builtin.file:
