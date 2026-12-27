@@ -1,0 +1,41 @@
+---
+# Swapfile configuration (recommended for 1 GiB RAM cloud edge instances)
+edge_host_swap_enabled: true
+edge_host_swap_create_file: true
+# Disable only in Docker Molecule containers where swapon syscalls are blocked.
+edge_host_swap_swapon: true
+# Persist swapfile_t SELinux fcontext whenever SELinux is enabled on the target host.
+edge_host_swap_manage_selinux: true
+edge_host_swap_file: /swapfile
+edge_host_swap_size_mb: 2048
+edge_host_swappiness: 10
+edge_host_sysctl_file: /etc/sysctl.d/99-edge-host.conf
+edge_host_sysctl_apply: true
+
+# Automated security updates (Rocky Linux 10 / DNF 4)
+edge_host_dnf_automatic_enabled: true
+edge_host_dnf_automatic_manage_timer: true
+edge_host_dnf_automatic_upgrade_type: security
+edge_host_dnf_automatic_on_calendar: "*-*-* 03:00:00"
+edge_host_dnf_automatic_randomized_delay: "60m"
+
+# firewalld host firewall rules
+# Note: 'ssh' (22/tcp) is intentionally retained in the public zone because GCP IAP
+# break-glass SSH enters on the primary NIC (ens4), not tailscale0.
+edge_host_firewalld_enabled: true
+edge_host_firewalld_manage_service: true
+edge_host_firewalld_default_zone: public
+edge_host_enable_olm_port: false
+edge_host_firewalld_base_ports:
+  - 80/tcp
+  - 443/tcp
+  - 51820/udp
+edge_host_firewalld_olm_ports:
+  - 21820/udp
+edge_host_firewalld_disabled_public_services:
+  - cockpit
+edge_host_firewalld_trusted_interfaces:
+  - tailscale0
+
+# Verify SELinux enforcing mode on real VMs (disable in Docker Molecule tests)
+edge_host_assert_selinux_enforcing: true

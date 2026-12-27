@@ -53,15 +53,30 @@
       }}
   no_log: true
 
+- name: Assert sudoers drop-in filename is valid for sudoers.d include rules
+  ansible.builtin.assert:
+    that:
+      - "'.' not in (admin_access_sudoers_dropin_path | basename)"
+      - "not (admin_access_sudoers_dropin_path | basename).endswith('~')"
+    fail_msg: >-
+      admin_access_sudoers_dropin_path basename '{{ admin_access_sudoers_dropin_path | basename }}'
+      contains '.' or ends with '~' and would be silently ignored by sudoers(5) @includedir.
+
 - name: Configure validated sudoers drop-in for administrative user
   ansible.builtin.copy:
-    content: >-
-      {{ admin_access_user }} ALL=(ALL:ALL) {{ 'NOPASSWD: ALL' if (admin_access_sudo_passwordless | bool) else 'ALL' }}
-    dest: "/etc/sudoers.d/{{ admin_access_user }}"
+    content: |
+      {{ admin_access_user }} ALL=(ALL:ALL) {{ 'NOPASSWD: ALL' if (admin_access_sudo_passwordless | bool) else 'PASSWD: ALL' }}
+    dest: "{{ admin_access_sudoers_dropin_path }}"
     owner: root
     group: root
     mode: '0440'
     validate: /usr/sbin/visudo -csf %s
+
+- name: Remove legacy sudoers drop-in when using zz-admin-access precedence file
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/{{ admin_access_user }}"
+    state: absent
+  when: admin_access_sudoers_dropin_path != ('/etc/sudoers.d/' ~ admin_access_user)
 
 - name: Install authorized SSH public key for administrative user
   ansible.posix.authorized_key:

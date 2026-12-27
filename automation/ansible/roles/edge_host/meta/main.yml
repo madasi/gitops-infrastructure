@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  author: madasi
+  description: Baseline hardening for Rocky Linux 10 cloud edge hosts (swap, dnf-automatic, firewalld, SELinux check)
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: EL
+      versions:
+        - "10"
+
+dependencies: []

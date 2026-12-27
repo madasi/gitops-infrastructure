@@ -1,0 +1,17 @@
+---
+- name: Bootstrap, harden, and enroll cloud edge hosts
+  hosts: edge_hosts
+  become: true
+
+  roles:
+    - role: admin_access
+      tags:
+        - access
+        - ssh
+    - role: edge_host
+      tags:
+        - edge
+        - baseline
+    - role: tailscale
+      tags:
+        - tailscale

@@ -3,6 +3,9 @@
 admin_access_user: ansible
 admin_access_shell: /bin/bash
 admin_access_sudo_passwordless: false
+# zz- prefix sorts after cloud-agent drop-ins (such as google_sudoers and 90-cloud-init-users)
+# so explicit PASSWD: ALL wins last-match-wins evaluation in sudoers(5).
+admin_access_sudoers_dropin_path: "/etc/sudoers.d/zz-admin-access-{{ admin_access_user }}"
 
 # Password & deterministic salt so repeated runs stay strictly idempotent.
 # Override admin_access_password in SOPS (defaults to ansible_become_pass if set).

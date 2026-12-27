@@ -1,0 +1,180 @@
+---
+- name: Verify edge_host role baseline state
+  hosts: all
+  tasks:
+    - name: Gather installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert dnf-automatic and firewalld packages are installed
+      ansible.builtin.assert:
+        that:
+          - "'dnf-automatic' in ansible_facts.packages"
+          - "'firewalld' in ansible_facts.packages"
+
+    - name: Stat swapfile
+      ansible.builtin.stat:
+        path: /swapfile
+      register: edge_host_verify_swap_stat
+
+    - name: Check swapfile filesystem signature
+      ansible.builtin.command: blkid -o value -s TYPE /swapfile
+      register: edge_host_verify_swap_blkid
+      changed_when: false
+
+    - name: Read /etc/fstab
+      ansible.builtin.slurp:
+        path: /etc/fstab
+      register: edge_host_verify_fstab
+
+    - name: Assert swapfile exists with mode 0600, swap header, and nofail fstab entry
+      ansible.builtin.assert:
+        that:
+          - edge_host_verify_swap_stat.stat.exists
+          - edge_host_verify_swap_stat.stat.mode == '0600'
+          - (edge_host_verify_swap_blkid.stdout | trim) == 'swap'
+          - edge_host_fstab_text is regex('(?m)^/swapfile\s+none\s+swap\s+sw,nofail\s+')
+      vars:
+        edge_host_fstab_text: "{{ edge_host_verify_fstab.content | b64decode }}"
+
+    - name: Read /etc/dnf/automatic.conf
+      ansible.builtin.slurp:
+        path: /etc/dnf/automatic.conf
+      register: edge_host_verify_auto_conf
+
+    - name: Assert dnf-automatic config applies security updates with systemd-owned jitter
+      ansible.builtin.assert:
+        that:
+          - edge_host_auto_text is regex('(?m)^upgrade_type = security$')
+          - edge_host_auto_text is regex('(?m)^random_sleep = 0$')
+          - edge_host_auto_text is regex('(?m)^systemd_inhibit = yes$')
+          - edge_host_auto_text is regex('(?m)^download_updates = yes$')
+          - edge_host_auto_text is regex('(?m)^apply_updates = yes$')
+          - edge_host_auto_text is regex('(?m)^reboot = never$')
+      vars:
+        edge_host_auto_text: "{{ edge_host_verify_auto_conf.content | b64decode }}"
+
+    - name: Read dnf-automatic.timer schedule override drop-in
+      ansible.builtin.slurp:
+        path: /etc/systemd/system/dnf-automatic.timer.d/override.conf
+      register: edge_host_verify_timer_override
+
+    - name: Validate dnf-automatic.timer OnCalendar expression with systemd-analyze
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - calendar
+          - "*-*-* 03:00:00"
+      register: edge_host_verify_calendar
+      changed_when: false
+
+    - name: Assert dnf-automatic.timer override sets 03:00 schedule with 60m randomized delay
+      ansible.builtin.assert:
+        that:
+          - edge_host_timer_override_text is regex('(?m)^OnCalendar=$')
+          - edge_host_timer_override_text is regex('(?m)^OnCalendar=\*-\*-\* 03:00:00$')
+          - edge_host_timer_override_text is regex('(?m)^RandomizedDelaySec=60m$')
+          - edge_host_verify_calendar.rc == 0
+      vars:
+        edge_host_timer_override_text: "{{ edge_host_verify_timer_override.content | b64decode }}"
+
+    - name: Read systemd status for dnf-automatic.timer and firewalld
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+      loop:
+        - dnf-automatic.timer
+        - firewalld
+      register: edge_host_verify_services
+
+    - name: Assert dnf-automatic.timer and firewalld are enabled and active
+      ansible.builtin.assert:
+        that:
+          - item.status.UnitFileState == 'enabled'
+          - item.status.ActiveState == 'active'
+      loop: "{{ edge_host_verify_services.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query firewalld default zone, public ports, public services, and trusted interfaces
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - firewall-cmd --zone=public --list-ports
+        - firewall-cmd --zone=public --list-services
+        - firewall-cmd --zone=trusted --list-interfaces
+        - firewall-cmd --get-default-zone
+      register: edge_host_verify_fw
+      changed_when: false
+
+    - name: Assert firewalld enforces public default zone, exposes expected edge ports, retains ssh, drops cockpit, and trusts tailscale0
+      ansible.builtin.assert:
+        that:
+          - "'80/tcp' in (edge_host_verify_fw.results[0].stdout.split())"
+          - "'443/tcp' in (edge_host_verify_fw.results[0].stdout.split())"
+          - "'51820/udp' in (edge_host_verify_fw.results[0].stdout.split())"
+          - "'21820/udp' in (edge_host_verify_fw.results[0].stdout.split())"
+          - "'ssh' in (edge_host_verify_fw.results[1].stdout.split())"
+          - "'cockpit' not in (edge_host_verify_fw.results[1].stdout.split())"
+          - "'tailscale0' in (edge_host_verify_fw.results[2].stdout.split())"
+          - "(edge_host_verify_fw.results[3].stdout | trim) == 'public'"
+
+    - name: Read /etc/sysctl.d/99-edge-host.conf
+      ansible.builtin.slurp:
+        path: /etc/sysctl.d/99-edge-host.conf
+      register: edge_host_verify_sysctl
+
+    - name: Assert vm.swappiness=10 is persisted
+      ansible.builtin.assert:
+        that:
+          - edge_host_sysctl_text is regex('(?m)^vm\.swappiness=10$')
+      vars:
+        edge_host_sysctl_text: "{{ edge_host_verify_sysctl.content | b64decode }}"
+
+    - name: Execute converge playbook with --check --diff to verify steady-state idempotence
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: edge_host_verify_check_mode
+      changed_when: false
+
+    - name: Assert --check --diff reported zero changes
+      ansible.builtin.assert:
+        that:
+          - edge_host_verify_check_mode.stdout is regex('rocky-10\s+:\s+ok=\d+\s+changed=0')
+
+    - name: Execute fresh-host --check --diff against an absent swapfile path
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -e
+          - edge_host_swap_file=/tmp/molecule-fresh-swapfile
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: edge_host_verify_fresh_check
+      changed_when: false
+
+    - name: Assert fresh-host --check --diff succeeded without crashing on absent swapfile
+      ansible.builtin.assert:
+        that:
+          - edge_host_verify_fresh_check.rc == 0

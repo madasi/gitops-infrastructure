@@ -1,0 +1,32 @@
+---
+driver:
+  name: docker
+platforms:
+  - name: rocky-10
+    # Pinned geerlingguy/docker-rockylinux10-ansible (2026-12-27)
+    image: geerlingguy/docker-rockylinux10-ansible@sha256:0f501feada7cc72e72a5be8dd95918c07caa22d4691e71fd7086662ffc4ac2c3
+    pre_build_image: true
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    command: /usr/sbin/init
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  config_options:
+    defaults:
+      vars_plugins_enabled: host_group_vars
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - converge
+    - idempotence
+    - verify
+    - destroy
