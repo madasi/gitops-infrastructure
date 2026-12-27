@@ -36,6 +36,18 @@ tailscale_enable_ip_forwarding: false
 tailscale_sysctl_file: /etc/sysctl.d/99-tailscale.conf
 tailscale_sysctl_apply: true
 tailscale_sysctl_binary: sysctl
+# Preserve IPv6 SLAAC (accept_ra=2) per uplink interface (without changing
+# net.ipv6.conf.default.accept_ra) before enabling net.ipv6.conf.all.forwarding=1.
+# Relies on udev (99-systemd.rules / systemd-sysctl --prefix=/net/ipv6/conf/$name)
+# for boot-time persistence on interfaces created later (such as Proxmox vmbr0).
+tailscale_preserve_ipv6_slaac: true
+# Optional explicit list of uplink interfaces to configure with accept_ra=2.
+# When empty (auto-detect), inspects default_ipv6.interface and default_ipv4.interface
+# and automatically skips interfaces whose live accept_ra is 0 (for example Rocky Linux 10
+# NetworkManager or systemd-networkd userspace RA managers) or missing. Explicit entries
+# are always persisted with a leading '-' in 99-tailscale.conf and applied live only when
+# present and != 2.
+tailscale_ipv6_slaac_interfaces: []
 # When a host stops acting as a Tailscale subnet router, removing /etc/sysctl.d/99-tailscale.conf
 # leaves live kernel forwarding active until reboot by default so co-located services (such as
 # Docker or Kubernetes) are never disrupted. Set true explicitly (either on initial demotion or

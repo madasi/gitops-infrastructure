@@ -80,6 +80,9 @@ nohup.out
 
 # Tool-specific caches
 .terraform/
+# Python bytecode caches
+__pycache__/
+*.py[cod]
 # The default root path for Ansible config files on the controller
 .ansible/
 # Retry files generated for failed Ansible playbook runs

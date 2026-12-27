@@ -119,6 +119,7 @@
               "net.ipv4.ip_forward": "1",
               "net.ipv6.conf.all.forwarding": "1",
               "write_calls": 0,
+              "write_order": [],
           }
 
           def load_state():
@@ -135,12 +136,25 @@
               args = sys.argv[1:]
               state = load_state()
               if len(args) == 2 and args[0] == "-n":
-                  print(state.get(args[1], "0"))
+                  key = args[1]
+                  if key in state:
+                      print(state[key])
+                      return
+                  if key.startswith("net/ipv6/conf/") or (
+                      key.startswith("net.ipv6.conf.") and key != "net.ipv6.conf.all.forwarding"
+                  ):
+                      sys.stderr.write(f"sysctl: cannot stat /proc/sys/{key}: No such file or directory\n")
+                      sys.exit(255)
+                  print("0")
                   return
               if len(args) == 2 and args[0] == "-w" and "=" in args[1]:
                   key, val = args[1].split("=", 1)
+                  if key.startswith("net/ipv6/conf/") and key not in state:
+                      sys.stderr.write(f"sysctl: cannot stat /proc/sys/{key}: No such file or directory\n")
+                      sys.exit(255)
                   state[key] = val
                   state["write_calls"] = state.get("write_calls", 0) + 1
+                  state.setdefault("write_order", []).append(f"{key}={val}")
                   save_state(state)
                   return
               sys.stderr.write(f"unsupported mock-sysctl args: {args}\n")
