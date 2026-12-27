@@ -14,7 +14,7 @@ Establish the core virtualization platform, secure the network perimeter, and im
 - [x] Migrate `dns-primary` LXC to OpenTofu-managed Debian 13 (`trixie`) template ownership (`proxmox_download_file`) and verify `inside.madasi.com` DNS automation (ADR 0013; live VMID `153` rebuilt on Debian 13 with steady-state `tofu plan` reporting no changes).
 - [ ] Cut over residential DHCP clients from the AT&T BGW620 gateway to Technitium DNS/DHCP (ADR 0013).
 - [ ] Provision dedicated `pangolin-client` LXC (`192.168.1.46`) for outbound WireGuard tunneling to the GCP Pangolin gateway (ADR 0013).
-- [ ] Build standardized Rocky Linux 9 cloud-init VM templates (ADR 0011) and provision `k8s-cp01`, `k8s-node01`, `k8s-node02`, and isolated `docker-01` via OpenTofu (ADR 0012).
+- [ ] Build standardized Rocky Linux 10 cloud-init VM templates (ADR 0011, `cpu.type = "host"` for `x86-64-v3`) and provision `k8s-cp01`, `k8s-node01`, `k8s-node02`, and isolated `docker-01` via OpenTofu (ADR 0012).
 - [ ] Bootstrap 3-node `kubeadm` cluster (keeping `k8s-cp01` tainted), select a `NetworkPolicy`-capable CNI via ADR (Calico vs. Cilium), evaluate Gateway API vs. `ingress-nginx`, and bootstrap Argo CD with in-cluster `helm-secrets-age-key` SOPS decryption (ADR 0014).
 
 ## Phase 2: Observability, Core Services, and Incident Communication

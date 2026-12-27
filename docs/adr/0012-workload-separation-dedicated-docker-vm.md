@@ -17,3 +17,6 @@ We will enforce strict workload separation between Kubernetes and standalone con
 * **Positive:** Provides a low-friction sandbox to test new container images and Compose stacks in minutes without polluting the `kubeadm` cluster or breaking CKA lab isolation.
 * **Positive:** Preserves clean operational boundaries and predictable resource budgets across the Kubernetes control plane and workers.
 * **Negative:** Consumes additional memory and disk overhead on `pve-acer` for a separate guest kernel and OS instance.
+
+## Amendments
+* **2026-12-27 - Guest VM OS updated to Rocky Linux 10:** Per the 2026-12-27 amendment to [ADR 0011](0011-guest-vm-os-standardization-rocky-linux-9.md), `docker-01` and all Kubernetes guest VMs are now standardized on **Rocky Linux 10** (requiring `cpu.type = "host"` or `x86-64-v3` on Proxmox).

@@ -12,9 +12,9 @@ platforms:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
     command: /lib/systemd/systemd
 
-  - name: rocky-9
-    # Pinned geerlingguy/docker-rockylinux9-ansible (2026-12-20)
-    image: geerlingguy/docker-rockylinux9-ansible@sha256:f9526aa080928b19a4b02610551cd2c74c20a722a43fb55352ffe4e77f183a3e
+  - name: rocky-10
+    # Pinned geerlingguy/docker-rockylinux10-ansible (2026-12-27)
+    image: geerlingguy/docker-rockylinux10-ansible@sha256:0f501feada7cc72e72a5be8dd95918c07caa22d4691e71fd7086662ffc4ac2c3
     pre_build_image: true
     privileged: true
     cgroupns_mode: host
@@ -34,7 +34,7 @@ provisioner:
       debian-13:
         tailscale_advertise_routes:
           - 192.168.1.0/24
-      rocky-9:
+      rocky-10:
         tailscale_advertise_routes: []
 verifier:
   name: ansible

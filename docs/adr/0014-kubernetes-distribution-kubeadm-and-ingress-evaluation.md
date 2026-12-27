@@ -20,3 +20,6 @@ Early architecture records referenced **K3s** for the cluster layer ([ADR 0010](
 * **Positive:** Hands-on `kubeadm` operation directly exercises PKI, `etcd`, CNI setup, upgrades, and failure recovery.
 * **Positive:** Keeps the ingress layer open to modern Gateway API patterns instead of locking into legacy Ingress prematurely.
 * **Negative:** `kubeadm` requires explicit OS prerequisite automation (`overlay`, `br_netfilter`, sysctl, `firewalld`, SELinux, `dnf versionlock`) and manual/automated CNI installation compared to K3s.
+
+## Amendments
+* **2026-12-27 - Guest VM OS updated to Rocky Linux 10:** Per the 2026-12-27 amendment to [ADR 0011](0011-guest-vm-os-standardization-rocky-linux-9.md), Kubernetes guest VMs (`k8s-cp01`, `k8s-node01`, `k8s-node02`) are now standardized on **Rocky Linux 10** (requiring `cpu.type = "host"` or `x86-64-v3` on Proxmox).
