@@ -1,0 +1,43 @@
+# Managed by Ansible (roles/pangolin_server).
+# WARNING: Changing server.secret after initial startup breaks decryption of stored
+# secrets in config/pangolin/db/db.sqlite. Stop pangolin, back up config/pangolin/db/,
+# rotate via one-shot `docker compose run --rm --no-deps --env-file ... pangolin sh -c
+# 'exec pangctl rotate-server-secret --old-secret "$OLD_SECRET" --new-secret "$NEW_SECRET"'`,
+# update SOPS interactively, and re-run with -e pangolin_server_confirm_secret_rotated=true.
+gerbil:
+  start_port: {{ pangolin_server_wireguard_port | int }}
+  base_endpoint: {{ pangolin_server_dashboard_domain | to_json }}
+
+app:
+  dashboard_url: {{ ('https://' ~ pangolin_server_dashboard_domain) | to_json }}
+  log_level: {{ pangolin_server_log_level | to_json }}
+  telemetry:
+    anonymous_usage: {{ pangolin_server_telemetry_anonymous_usage | bool | lower }}
+
+domains:
+  domain1:
+    base_domain: {{ pangolin_server_base_domain | to_json }}
+    cert_resolver: "letsencrypt"
+
+server:
+  secret: {{ pangolin_server_secret | to_json }}
+  cors:
+    origins:
+      - {{ ('https://' ~ pangolin_server_dashboard_domain) | to_json }}
+    methods:
+      - "GET"
+      - "POST"
+      - "PUT"
+      - "DELETE"
+      - "PATCH"
+    allowed_headers:
+      - "X-CSRF-Token"
+      - "Content-Type"
+    credentials: false
+
+flags:
+  require_email_verification: {{ pangolin_server_require_email_verification | bool | lower }}
+  disable_signup_without_invite: {{ pangolin_server_disable_signup_without_invite | bool | lower }}
+  disable_user_create_org: {{ pangolin_server_disable_user_create_org | bool | lower }}
+  allow_raw_resources: {{ pangolin_server_allow_raw_resources | bool | lower }}
+  enable_integration_api: {{ pangolin_server_enable_integration_api | bool | lower }}

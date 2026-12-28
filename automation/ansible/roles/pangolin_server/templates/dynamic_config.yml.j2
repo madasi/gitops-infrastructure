@@ -1,0 +1,68 @@
+# Managed by Ansible (roles/pangolin_server).
+http:
+  middlewares:
+    badger:
+      plugin:
+        badger:
+          disableForwardAuth: true
+    redirect-to-https:
+      redirectScheme:
+        scheme: "https"
+        permanent: true
+    dashboard-security-headers:
+      headers:
+        stsSeconds: {{ pangolin_server_traefik_hsts_seconds | int }}
+        stsIncludeSubdomains: false
+        forceSTSHeader: true
+
+  routers:
+    main-app-router-redirect:
+      rule: "Host(`{{ pangolin_server_dashboard_domain }}`)"
+      service: "next-service"
+      entryPoints:
+        - "web"
+      middlewares:
+        - "redirect-to-https"
+        - "badger"
+
+    next-router:
+      rule: "Host(`{{ pangolin_server_dashboard_domain }}`) && !PathPrefix(`/api/v1`)"
+      service: "next-service"
+      entryPoints:
+        - "websecure"
+      middlewares:
+        - "dashboard-security-headers"
+        - "badger"
+      tls:
+        certResolver: "letsencrypt"
+
+    api-router:
+      rule: "Host(`{{ pangolin_server_dashboard_domain }}`) && PathPrefix(`/api/v1`)"
+      service: "api-service"
+      entryPoints:
+        - "websecure"
+      middlewares:
+        - "dashboard-security-headers"
+        - "badger"
+      tls:
+        certResolver: "letsencrypt"
+
+  services:
+    next-service:
+      loadBalancer:
+        servers:
+          - url: "http://pangolin:3002"
+
+    api-service:
+      loadBalancer:
+        servers:
+          - url: "http://pangolin:3000"
+
+tcp:
+  serversTransports:
+    pp-transport-v1:
+      proxyProtocol:
+        version: 1
+    pp-transport-v2:
+      proxyProtocol:
+        version: 2

@@ -1,0 +1,7 @@
+---
+- name: Converge docker_engine role
+  hosts: all
+  vars:
+    docker_engine_start_service: false
+  roles:
+    - role: docker_engine

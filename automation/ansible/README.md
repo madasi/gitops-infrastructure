@@ -22,6 +22,8 @@ ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_i
 ansible-playbook playbooks/configure-dns.yaml
 ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
 ansible-playbook playbooks/deploy-tailscale.yaml
+ansible-playbook playbooks/bootstrap-edge.yaml
+ansible-playbook playbooks/deploy-pangolin-edge.yaml
 ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml
 ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rotate_token=true
 ```
@@ -70,6 +72,11 @@ ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rota
 - **Sudoers precedence (`admin_access`):** Writes `/etc/sudoers.d/zz-admin-access-<user>` with explicit `PASSWD: ALL` (when `admin_access_sudo_passwordless` is `false`) and removes any legacy `/etc/sudoers.d/<user>` file so cloud-agent drop-ins (such as `google_sudoers` `%google-sudoers ALL=(ALL:ALL) NOPASSWD:ALL`) cannot silently grant passwordless root escalation under `sudoers(5)` last-match-wins evaluation.
 - **Rocky Linux 10 edge baseline (`edge_host`):** Asserts EL 10+ and SELinux enforcing mode, configures a 2 GiB `/swapfile` (persisted with `swapfile_t` SELinux fcontext when SELinux is enabled and `sw,nofail` in `/etc/fstab`) plus `vm.swappiness=10` in `/etc/sysctl.d/99-edge-host.conf`, enables unattended security updates via `dnf-automatic.timer` (systemd drop-in override scheduling `*-*-* 03:00:00` with `60m` randomized delay for a 03:00-04:00 window, `random_sleep = 0`, `systemd_inhibit = yes`, `reboot = never`), and configures `firewalld` (enforces `public` as the default zone, allows `80/tcp`, `443/tcp`, `51820/udp`, optional `21820/udp` via `edge_host_enable_olm_port: true`, disables `cockpit` in `public`, retains `ssh` in `public` for GCP IAP break-glass, and places `tailscale0` in `trusted`).
 
+### Edge Docker Engine & Pangolin Server Notes (`playbooks/deploy-pangolin-edge.yaml`)
+
+- **Role split:** Composes `docker_engine` (official signed EL 10 Docker CE repo with SHA-256 pinned GPG key, `repo_gpgcheck: true`, hardened `/etc/docker/daemon.json` with `selinux-enabled: true`, `ip6tables: true`, `icc: false`, `live-restore: true`, `no-new-privileges: true`, `userland-proxy: false`, `json-file` rotation `10m` x `3`, atomic `validate:` checks, and exact `docker` group membership convergence defaulting to empty `docker_engine_users`) and `pangolin_server` (host `wireguard` kernel module preload, `cap_drop: [ALL]` without `SYS_MODULE`, `deploy.resources.limits.pids`, `@sha256:` pinned `fosrl/pangolin`, `fosrl/gerbil`, and `traefik` images, SHA-256-verified `github.com/fosrl/badger` `v1.7.0` `localPlugins`, hardened Traefik defaults with loopback-only `ping`, dual-stack bridge network with private ULA `/64`, split SELinux `:Z` mounts with Traefik config and plugins `:ro,Z`, disabled telemetry/integration API/user org creation, conservative memory limits, and `no_log: true` secret rendering at mode `0600`).
+- **Rotating `server.secret`:** Changing `pangolin_server_secret` after first startup breaks decryption of Pangolin's SQLite database, and the role fails closed when `db.sqlite` exists with a mismatched `server.secret`. Stop `pangolin`, back up `/opt/pangolin/config/pangolin/db/`, rotate via one-shot `docker compose run --rm --no-deps --env-file` using a RAM-backed `tmpfs` env file, update SOPS interactively (never via `sops set` CLI argv), and re-run `playbooks/deploy-pangolin-edge.yaml -e pangolin_server_confirm_secret_rotated=true`.
+
 ### Proxmox OpenTofu Provisioner Notes (`playbooks/bootstrap-proxmox-tofu.yaml`)
 
 - **Proxmox VE 9+ / Debian 13 (`trixie`) minimum:** `proxmox_tofu_user` requires Debian 13 (`trixie`) or newer and uses Proxmox VE 9 privileges (such as `VM.GuestAgent.Audit` in place of removed `VM.Monitor`), failing fast on EOL Debian 12 / Proxmox VE 8 hosts.
@@ -113,5 +120,11 @@ cd ../proxmox_tofu_user
 molecule test
 
 cd ../edge_host
+molecule test
+
+cd ../docker_engine
+molecule test
+
+cd ../pangolin_server
 molecule test
 ```

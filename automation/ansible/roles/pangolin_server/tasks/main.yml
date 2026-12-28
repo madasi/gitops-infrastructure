@@ -1,0 +1,407 @@
+---
+- name: Preflight verify Docker CLI and Docker Compose v2 availability
+  when: pangolin_server_assert_docker_present | bool
+  tags:
+    - pangolin
+    - preflight
+  block:
+    - name: Check docker CLI availability
+      ansible.builtin.command:
+        argv:
+          - docker
+          - --version
+      register: pangolin_server_docker_version
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Check docker compose v2 plugin availability
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - version
+      register: pangolin_server_compose_version
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Assert docker and docker compose v2 are installed
+      ansible.builtin.assert:
+        that:
+          - (pangolin_server_docker_version.rc | default(1) | int) == 0
+          - (pangolin_server_compose_version.rc | default(1) | int) == 0
+        fail_msg: >-
+          pangolin_server requires Docker Engine and Docker Compose v2 (docker and docker compose).
+          Run the docker_engine role first.
+      when: not (ansible_check_mode and (docker_engine_packages_install.changed | default(false)))
+
+- name: Validate non-secret Pangolin server configuration inputs
+  ansible.builtin.assert:
+    that:
+      - pangolin_server_base_domain is string
+      - pangolin_server_base_domain == (pangolin_server_base_domain | trim)
+      - "'\n' not in pangolin_server_base_domain"
+      - pangolin_server_base_domain is regex('^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$')
+      - pangolin_server_dashboard_domain is string
+      - pangolin_server_dashboard_domain == (pangolin_server_dashboard_domain | trim)
+      - "'\n' not in pangolin_server_dashboard_domain"
+      - pangolin_server_dashboard_domain is regex('^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$')
+      - pangolin_server_pangolin_image is string
+      - pangolin_server_pangolin_image == (pangolin_server_pangolin_image | trim)
+      - "'\n' not in pangolin_server_pangolin_image"
+      - pangolin_server_pangolin_image is regex('^(?!.*:latest$)[^@\s]+:[^/\s:@]+$|^[^@\s]+@sha256:[0-9a-fA-F]{64}$')
+      - pangolin_server_gerbil_image is string
+      - pangolin_server_gerbil_image == (pangolin_server_gerbil_image | trim)
+      - "'\n' not in pangolin_server_gerbil_image"
+      - pangolin_server_gerbil_image is regex('^(?!.*:latest$)[^@\s]+:[^/\s:@]+$|^[^@\s]+@sha256:[0-9a-fA-F]{64}$')
+      - pangolin_server_traefik_image is string
+      - pangolin_server_traefik_image == (pangolin_server_traefik_image | trim)
+      - "'\n' not in pangolin_server_traefik_image"
+      - pangolin_server_traefik_image is regex('^(?!.*:latest$)[^@\s]+:[^/\s:@]+$|^[^@\s]+@sha256:[0-9a-fA-F]{64}$')
+      - pangolin_server_badger_version is string
+      - pangolin_server_badger_version == (pangolin_server_badger_version | trim)
+      - "'\n' not in pangolin_server_badger_version"
+      - pangolin_server_badger_version is regex('^v[0-9]+\.[0-9]+\.[0-9]+$')
+      - pangolin_server_badger_archive_sha256 is string
+      - pangolin_server_badger_archive_sha256 == (pangolin_server_badger_archive_sha256 | trim)
+      - "'\n' not in pangolin_server_badger_archive_sha256"
+      - pangolin_server_badger_archive_sha256 is regex('^[0-9a-fA-F]{64}$')
+      - pangolin_server_selinux_mount_label in ['', 'Z', 'z']
+      - pangolin_server_ipv4_subnet is string
+      - pangolin_server_ipv4_subnet == (pangolin_server_ipv4_subnet | trim)
+      - "'\n' not in pangolin_server_ipv4_subnet"
+      - pangolin_server_ipv4_subnet is regex('^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})/(3[0-2]|[12]?[0-9])$')
+      - pangolin_server_ipv6_subnet is string
+      - pangolin_server_ipv6_subnet == (pangolin_server_ipv6_subnet | trim)
+      - "'\n' not in pangolin_server_ipv6_subnet"
+      - not (pangolin_server_enable_ipv6 | bool) or (pangolin_server_ipv6_subnet is regex('^f[cd][0-9a-fA-F]{2}(:[0-9a-fA-F]{1,4}){0,3}::/64$'))
+      - (pangolin_server_wireguard_port | int) >= 1
+      - (pangolin_server_wireguard_port | int) <= 65535
+      - (pangolin_server_olm_port | int) >= 1
+      - (pangolin_server_olm_port | int) <= 65535
+      - not (pangolin_server_enable_olm_port | bool) or ((pangolin_server_wireguard_port | int) != (pangolin_server_olm_port | int))
+      - pangolin_server_traefik_read_timeout is string
+      - pangolin_server_traefik_read_timeout == (pangolin_server_traefik_read_timeout | trim)
+      - "'\n' not in pangolin_server_traefik_read_timeout"
+      - pangolin_server_traefik_read_timeout is regex('^[1-9][0-9]*(s|m|h)$')
+      - pangolin_server_traefik_ping_address is string
+      - pangolin_server_traefik_ping_address == (pangolin_server_traefik_ping_address | trim)
+      - "'\n' not in pangolin_server_traefik_ping_address"
+      - pangolin_server_traefik_ping_address is regex('^127\.0\.0\.1:[0-9]{2,5}$')
+      - (pangolin_server_pangolin_pids_limit | int) >= 32
+      - (pangolin_server_traefik_pids_limit | int) >= 32
+      - (pangolin_server_gerbil_pids_limit | int) >= 32
+    fail_msg: >-
+      Invalid pangolin_server configuration: verify untrimmed valid domain names, pinned non-:latest
+      image references, semver badger plugin version (vX.Y.Z) with 64-hex SHA-256 archive digest,
+      selinux_mount_label in ['', 'Z', 'z'], valid IPv4/IPv6 ULA /64 subnets, valid distinct UDP
+      ports (1-65535), valid Traefik read_timeout, loopback ping address, and pids_limit >= 32.
+  tags:
+    - pangolin
+    - preflight
+    - config
+
+- name: Validate secret Pangolin server configuration inputs
+  ansible.builtin.assert:
+    that:
+      - pangolin_server_acme_email is string
+      - pangolin_server_acme_email == (pangolin_server_acme_email | trim)
+      - "'\n' not in pangolin_server_acme_email"
+      - pangolin_server_acme_email is regex('^[^@\s]+@[^@\s]+\.[^@\s]+$')
+      - pangolin_server_secret is string
+      - pangolin_server_secret == (pangolin_server_secret | trim)
+      - "'\n' not in pangolin_server_secret"
+      - (pangolin_server_secret | length) >= 32
+    fail_msg: >-
+      pangolin_server_acme_email must be a valid untrimmed email address and pangolin_server_secret
+      must be an untrimmed string of at least 32 characters (supply both via SOPS-encrypted inventory variables).
+  no_log: true
+  tags:
+    - pangolin
+    - preflight
+    - config
+
+- name: Ensure /etc/modules-load.d directory exists
+  ansible.builtin.file:
+    path: /etc/modules-load.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags:
+    - pangolin
+    - config
+
+- name: Persist host wireguard kernel module preload configuration
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/wireguard.conf
+    content: "wireguard\n"
+    owner: root
+    group: root
+    mode: '0644'
+  tags:
+    - pangolin
+    - config
+
+- name: Load wireguard kernel module on host when requested
+  when: pangolin_server_load_kernel_modules | bool
+  tags:
+    - pangolin
+    - config
+  block:
+    - name: Check whether wireguard kernel module is loaded
+      ansible.builtin.stat:
+        path: /sys/module/wireguard
+      register: pangolin_server_wireguard_module_stat
+      check_mode: false
+
+    - name: Load wireguard kernel module with modprobe
+      ansible.builtin.command:
+        argv:
+          - modprobe
+          - wireguard
+      changed_when: true
+      when: not (pangolin_server_wireguard_module_stat.stat.exists | default(false))
+
+- name: Check whether docker-compose.yml already exists for check-mode and handler guards
+  ansible.builtin.stat:
+    path: "{{ pangolin_server_install_dir }}/docker-compose.yml"
+  register: pangolin_server_compose_preexisting
+  check_mode: false
+  tags:
+    - pangolin
+    - config
+
+- name: Ensure Pangolin directory layout exists with restrictive permissions
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ pangolin_server_install_dir }}"
+      mode: '0750'
+    - path: "{{ pangolin_server_install_dir }}/cache"
+      mode: '0700'
+    - path: "{{ pangolin_server_install_dir }}/config"
+      mode: '0700'
+    - path: "{{ pangolin_server_install_dir }}/config/pangolin"
+      mode: '0700'
+    - path: "{{ pangolin_server_install_dir }}/config/pangolin/db"
+      mode: '0700'
+    - path: "{{ pangolin_server_install_dir }}/config/gerbil"
+      mode: '0700'
+    - path: "{{ pangolin_server_install_dir }}/config/traefik"
+      mode: '0700'
+    - path: "{{ pangolin_server_install_dir }}/config/traefik-plugins"
+      mode: '0750'
+    - path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src"
+      mode: '0755'
+    - path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com"
+      mode: '0755'
+    - path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl"
+      mode: '0755'
+    - path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl/badger"
+      mode: '0755'
+    - path: "{{ pangolin_server_install_dir }}/config/letsencrypt"
+      mode: '0700'
+  loop_control:
+    label: "{{ item.path }}"
+  tags:
+    - pangolin
+    - config
+
+- name: Install SHA-256-verified Traefik Badger local plugin
+  tags:
+    - pangolin
+    - config
+  block:
+    - name: Check whether Badger archive cache directory exists
+      ansible.builtin.stat:
+        path: "{{ pangolin_server_install_dir }}/cache"
+      register: pangolin_server_cache_dir_stat
+      check_mode: false
+
+    - name: Download Badger plugin archive with pinned SHA-256 checksum
+      ansible.builtin.get_url:
+        url: "{{ pangolin_server_badger_archive_url }}"
+        dest: "{{ pangolin_server_install_dir }}/cache/badger-{{ pangolin_server_badger_version }}.tar.gz"
+        checksum: "sha256:{{ pangolin_server_badger_archive_sha256 }}"
+        owner: root
+        group: root
+        mode: '0644'
+      register: pangolin_server_badger_tarball
+      when: (not ansible_check_mode) or (pangolin_server_cache_dir_stat.stat.exists | default(false))
+
+    - name: Check whether Badger plugin manifest is extracted
+      ansible.builtin.stat:
+        path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl/badger/.traefik.yml"
+      register: pangolin_server_badger_manifest_stat
+      check_mode: false
+
+    - name: Check whether Badger plugin SHA-256 marker exists
+      ansible.builtin.stat:
+        path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl/badger/.ansible-badger-sha256"
+      register: pangolin_server_badger_marker_stat
+      check_mode: false
+
+    - name: Read Badger plugin SHA-256 marker
+      ansible.builtin.slurp:
+        path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl/badger/.ansible-badger-sha256"
+      register: pangolin_server_badger_marker_raw
+      check_mode: false
+      when: pangolin_server_badger_marker_stat.stat.exists | default(false)
+
+    - name: Determine whether Badger plugin archive needs extraction
+      ansible.builtin.set_fact:
+        pangolin_server_badger_needs_extract: >-
+          {{
+            (pangolin_server_badger_tarball.changed | default(false))
+            or not (pangolin_server_badger_manifest_stat.stat.exists | default(false))
+            or ((pangolin_server_badger_marker_raw.content | default('') | b64decode | trim) != pangolin_server_badger_archive_sha256)
+          }}
+
+    - name: Replace Badger localPlugin directory contents when archive changed or missing
+      when:
+        - pangolin_server_badger_needs_extract | bool
+        - not ansible_check_mode
+      block:
+        - name: Clear existing Badger localPlugin directory
+          ansible.builtin.file:
+            path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl/badger"
+            state: absent
+
+        - name: Recreate Badger localPlugin directory
+          ansible.builtin.file:
+            path: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl/badger"
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Extract verified Badger localPlugin archive
+          ansible.builtin.unarchive:
+            src: "{{ pangolin_server_install_dir }}/cache/badger-{{ pangolin_server_badger_version }}.tar.gz"
+            dest: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl/badger"
+            remote_src: true
+            extra_opts:
+              - --strip-components=1
+            owner: root
+            group: root
+          notify: Restart traefik service
+
+        - name: Record extracted Badger localPlugin SHA-256 marker
+          ansible.builtin.copy:
+            dest: "{{ pangolin_server_install_dir }}/config/traefik-plugins/src/github.com/fosrl/badger/.ansible-badger-sha256"
+            content: "{{ pangolin_server_badger_archive_sha256 }}\n"
+            owner: root
+            group: root
+            mode: '0644'
+
+- name: Guard against accidental server.secret overwrite on initialized database
+  tags:
+    - pangolin
+    - preflight
+    - config
+  block:
+    - name: Check whether Pangolin SQLite database exists
+      ansible.builtin.stat:
+        path: "{{ pangolin_server_install_dir }}/config/pangolin/db/db.sqlite"
+      register: pangolin_server_db_stat
+      check_mode: false
+
+    - name: Check whether Pangolin config.yml exists
+      ansible.builtin.stat:
+        path: "{{ pangolin_server_install_dir }}/config/pangolin/config.yml"
+      register: pangolin_server_config_stat
+      check_mode: false
+
+    - name: Read existing Pangolin config.yml for secret drift check
+      ansible.builtin.slurp:
+        path: "{{ pangolin_server_install_dir }}/config/pangolin/config.yml"
+      register: pangolin_server_existing_config_raw
+      no_log: true
+      check_mode: false
+      when:
+        - pangolin_server_db_stat.stat.exists | default(false)
+        - pangolin_server_config_stat.stat.exists | default(false)
+
+    - name: Fail closed if pangolin_server_secret differs from on-disk initialized instance
+      ansible.builtin.assert:
+        that:
+          - >-
+            (((pangolin_server_existing_config_raw.content | b64decode | from_yaml).server.secret | default('')) == pangolin_server_secret)
+            or (pangolin_server_confirm_secret_rotated | bool)
+        fail_msg: >-
+          Refusing to overwrite server.secret on an initialized Pangolin database (db.sqlite exists).
+          Stop pangolin, back up config/pangolin/db/, rotate via pangctl rotate-server-secret using a
+          RAM-backed tmpfs env file, update SOPS interactively, and re-run with
+          -e pangolin_server_confirm_secret_rotated=true.
+      no_log: true
+      when:
+        - pangolin_server_db_stat.stat.exists | default(false)
+        - pangolin_server_config_stat.stat.exists | default(false)
+
+- name: Render Pangolin config.yml with restrictive permissions
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: "{{ pangolin_server_install_dir }}/config/pangolin/config.yml"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  notify: Restart pangolin service
+  tags:
+    - pangolin
+    - config
+
+- name: Render Traefik static configuration with restrictive permissions
+  ansible.builtin.template:
+    src: traefik_config.yml.j2
+    dest: "{{ pangolin_server_install_dir }}/config/traefik/traefik_config.yml"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  notify: Restart traefik service
+  tags:
+    - pangolin
+    - config
+
+- name: Render Traefik dynamic configuration
+  ansible.builtin.template:
+    src: dynamic_config.yml.j2
+    dest: "{{ pangolin_server_install_dir }}/config/traefik/dynamic_config.yml"
+    owner: root
+    group: root
+    mode: '0640'
+  tags:
+    - pangolin
+    - config
+
+- name: Render Docker Compose stack definition
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ pangolin_server_install_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: '0640'
+    validate: "{{ 'docker compose -f %s config --quiet' if (pangolin_server_validate_compose | bool) else omit }}"
+  tags:
+    - pangolin
+    - config
+
+- name: Deploy and converge Pangolin Docker Compose v2 stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ pangolin_server_install_dir }}"
+    state: present
+    pull: "{{ pangolin_server_compose_pull }}"
+    remove_orphans: true
+  when:
+    - pangolin_server_manage_stack | bool
+    - (not ansible_check_mode) or (pangolin_server_compose_preexisting.stat.exists | default(false))
+  tags:
+    - pangolin
+    - deploy

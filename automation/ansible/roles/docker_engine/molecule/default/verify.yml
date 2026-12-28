@@ -1,0 +1,188 @@
+---
+- name: Verify docker_engine role state
+  hosts: all
+  tasks:
+    - name: Gather installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert Docker Engine packages are installed
+      ansible.builtin.assert:
+        that:
+          - "'docker-ce' in ansible_facts.packages"
+          - "'docker-ce-cli' in ansible_facts.packages"
+          - "'containerd.io' in ansible_facts.packages"
+          - "'docker-compose-plugin' in ansible_facts.packages"
+
+    - name: Stat pinned Docker GPG key file
+      ansible.builtin.stat:
+        path: /etc/pki/rpm-gpg/RPM-GPG-KEY-docker-ce
+        checksum_algorithm: sha256
+      register: docker_engine_verify_gpg
+
+    - name: Assert pinned Docker GPG key exists with mode 0644 and expected SHA-256
+      ansible.builtin.assert:
+        that:
+          - docker_engine_verify_gpg.stat.exists
+          - docker_engine_verify_gpg.stat.mode == '0644'
+          - docker_engine_verify_gpg.stat.checksum == 'e6c650e0700b1bf4868b693b30761b926844befc8a0acb7ac0dd9b1faf1b7423'
+
+    - name: Read /etc/yum.repos.d/docker-ce.repo
+      ansible.builtin.slurp:
+        path: /etc/yum.repos.d/docker-ce.repo
+      register: docker_engine_verify_repo
+
+    - name: Assert Docker CE repo enforces gpgcheck, repo_gpgcheck, and local pinned gpgkey
+      ansible.builtin.assert:
+        that:
+          - docker_engine_repo_text is regex('(?m)^gpgcheck\s*=\s*1$')
+          - docker_engine_repo_text is regex('(?m)^repo_gpgcheck\s*=\s*1$')
+          - docker_engine_repo_text is regex('(?m)^gpgkey\s*=\s*file:///etc/pki/rpm-gpg/RPM-GPG-KEY-docker-ce$')
+      vars:
+        docker_engine_repo_text: "{{ docker_engine_verify_repo.content | b64decode }}"
+
+    - name: Verify docker CLI, docker compose v2, and dockerd daemon.json validation
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - ['docker', '--version']
+        - ['docker', 'compose', 'version']
+        - ['dockerd', '--validate', '--config-file', '/etc/docker/daemon.json']
+      changed_when: false
+
+    - name: Read /etc/docker/daemon.json
+      ansible.builtin.slurp:
+        path: /etc/docker/daemon.json
+      register: docker_engine_verify_daemon_raw
+
+    - name: Assert hardened Docker daemon.json values
+      ansible.builtin.assert:
+        that:
+          - docker_engine_verify_daemon['selinux-enabled'] is sameas true
+          - docker_engine_verify_daemon['ip6tables'] is sameas true
+          - docker_engine_verify_daemon['icc'] is sameas false
+          - docker_engine_verify_daemon['live-restore'] is sameas true
+          - docker_engine_verify_daemon['no-new-privileges'] is sameas true
+          - docker_engine_verify_daemon['userland-proxy'] is sameas false
+          - docker_engine_verify_daemon['log-driver'] == 'json-file'
+          - docker_engine_verify_daemon['log-opts']['max-size'] == '10m'
+          - docker_engine_verify_daemon['log-opts']['max-file'] == '3'
+      vars:
+        docker_engine_verify_daemon: "{{ docker_engine_verify_daemon_raw.content | b64decode | from_json }}"
+
+    - name: Verify docker group initially has no members
+      ansible.builtin.command:
+        argv:
+          - getent
+          - group
+          - docker
+      register: docker_engine_verify_group_initial
+      changed_when: false
+
+    - name: Assert docker group is initially empty
+      ansible.builtin.assert:
+        that:
+          - (docker_engine_verify_group_initial.stdout | trim).split(':')[3] == ''
+
+    - name: Temporarily add nobody to docker group to test revocation
+      ansible.builtin.command:
+        argv:
+          - gpasswd
+          - -a
+          - nobody
+          - docker
+      changed_when: true
+
+    - name: Re-run converge playbook to revoke unauthorized docker group member
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: docker_engine_verify_revoke_run
+      changed_when: false
+
+    - name: Verify docker group membership after revocation converge
+      ansible.builtin.command:
+        argv:
+          - getent
+          - group
+          - docker
+      register: docker_engine_verify_group_after
+      changed_when: false
+
+    - name: Assert unauthorized docker group member was revoked
+      ansible.builtin.assert:
+        that:
+          - docker_engine_verify_revoke_run.stdout is regex('rocky-10\s+:\s+ok=\d+\s+changed=1')
+          - (docker_engine_verify_group_after.stdout | trim).split(':')[3] == ''
+
+    - name: Check docker.service systemd unit file state
+      ansible.builtin.systemd_service:
+        name: docker
+      register: docker_engine_verify_service
+
+    - name: Assert docker.service is enabled
+      ansible.builtin.assert:
+        that:
+          - docker_engine_verify_service.status.UnitFileState == 'enabled'
+
+    - name: Execute converge playbook with --check --diff to verify steady-state idempotence
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: docker_engine_verify_check_mode
+      changed_when: false
+
+    - name: Assert steady-state --check --diff reported zero changes
+      ansible.builtin.assert:
+        that:
+          - docker_engine_verify_check_mode.stdout is regex('rocky-10\s+:\s+ok=\d+\s+changed=0')
+
+    - name: Execute fresh-host --check --diff against absent GPG key and daemon config paths
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -e
+          - docker_engine_gpg_key_path=/tmp/molecule-fresh-docker-gpg
+          - -e
+          - docker_engine_daemon_config_path=/tmp/molecule-fresh-docker/daemon.json
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: docker_engine_verify_fresh_check
+      changed_when: false
+
+    - name: Assert fresh-host --check --diff succeeded cleanly
+      ansible.builtin.assert:
+        that:
+          - docker_engine_verify_fresh_check.rc == 0

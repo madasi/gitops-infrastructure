@@ -200,6 +200,8 @@ jobs:
           - tailscale
           - proxmox_tofu_user
           - edge_host
+          - docker_engine
+          - pangolin_server
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
