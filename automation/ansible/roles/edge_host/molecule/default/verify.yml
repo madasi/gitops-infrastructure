@@ -14,11 +14,11 @@
 
     - name: Stat swapfile
       ansible.builtin.stat:
-        path: /swapfile
+        path: /var/tmp/molecule-swapfile
       register: edge_host_verify_swap_stat
 
     - name: Check swapfile filesystem signature
-      ansible.builtin.command: blkid -o value -s TYPE /swapfile
+      ansible.builtin.command: blkid -o value -s TYPE /var/tmp/molecule-swapfile
       register: edge_host_verify_swap_blkid
       changed_when: false
 
@@ -33,7 +33,7 @@
           - edge_host_verify_swap_stat.stat.exists
           - edge_host_verify_swap_stat.stat.mode == '0600'
           - (edge_host_verify_swap_blkid.stdout | trim) == 'swap'
-          - edge_host_fstab_text is regex('(?m)^/swapfile\s+none\s+swap\s+sw,nofail\s+')
+          - edge_host_fstab_text is regex('(?m)^/var/tmp/molecule-swapfile\s+none\s+swap\s+sw,nofail\s+')
       vars:
         edge_host_fstab_text: "{{ edge_host_verify_fstab.content | b64decode }}"
 
