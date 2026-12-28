@@ -114,7 +114,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | :--- | :--- |
 | **Principal** | Local Linux user `ansible` with SSH public-key authentication and password-protected `sudo` (`ansible_become_pass` in `secrets.sops.yaml`) |
 | **Code Authority** | `automation/ansible/roles/admin_access/` |
-| **Hardening** | Passwordless `sudo` (`NOPASSWD`) is **denied** by default; `PermitRootLogin no` and `PasswordAuthentication no` are enforced via `/etc/ssh/sshd_config.d/99-admin-access-hardening.conf` only after verifying SSH key presence, `sudo` access, and `sshd -t`. |
+| **Hardening** | Passwordless `sudo` (`NOPASSWD`) is **denied** by default; `/etc/sudoers.d/zz-admin-access-<user>` enforces explicit `PASSWD: ALL` (defeating cloud-agent `NOPASSWD` drop-ins such as `google_sudoers` under `sudoers(5)` last-match-wins evaluation), and `PermitRootLogin no` / `PasswordAuthentication no` are enforced via `/etc/ssh/sshd_config.d/10-admin-access-hardening.conf` only after verifying SSH key presence, `sudo` access, and `sshd -t`. Cloud edge hosts use a dedicated `id_edge` SSH keypair isolated from LAN `id_homelab` with `IdentitiesOnly=yes`. |
 
 ---
 

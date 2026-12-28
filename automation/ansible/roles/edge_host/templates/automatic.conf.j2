@@ -1,0 +1,11 @@
+[commands]
+upgrade_type = {{ edge_host_dnf_automatic_upgrade_type }}
+# systemd's dnf-automatic.timer already provides RandomizedDelaySec=60m.
+random_sleep = 0
+systemd_inhibit = yes
+download_updates = yes
+apply_updates = yes
+reboot = never
+
+[emitters]
+emit_via = stdio

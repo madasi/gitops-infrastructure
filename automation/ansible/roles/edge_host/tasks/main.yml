@@ -1,0 +1,338 @@
+---
+- name: Assert target OS is Rocky Linux / EL 10 or newer
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'RedHat'
+      - (ansible_facts['distribution_major_version'] | int) >= 10
+    fail_msg: >-
+      edge_host role only supports RedHat/EL 10+ hosts; got
+      {{ ansible_facts['os_family'] }} {{ ansible_facts['distribution_major_version'] }}.
+  tags:
+    - edge
+    - baseline
+
+- name: Assert SELinux is enforcing on edge host
+  ansible.builtin.assert:
+    that:
+      - (ansible_facts['selinux']['mode'] | default('')) == 'enforcing'
+    fail_msg: >-
+      SELinux must be enforcing on cloud edge hosts; got '{{ ansible_facts['selinux']['mode'] | default('unknown') }}'.
+  when: edge_host_assert_selinux_enforcing | bool
+  tags:
+    - edge
+    - baseline
+
+- name: Configure swapfile and vm.swappiness sysctl
+  when: edge_host_swap_enabled | bool
+  tags:
+    - edge
+    - swap
+  block:
+    - name: Ensure sysctl drop-in directory exists
+      ansible.builtin.file:
+        path: "{{ edge_host_sysctl_file | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Render edge host sysctl drop-in for vm.swappiness
+      ansible.builtin.copy:
+        dest: "{{ edge_host_sysctl_file }}"
+        content: "vm.swappiness={{ edge_host_swappiness }}\n"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Query live vm.swappiness value
+      ansible.builtin.command:
+        argv:
+          - sysctl
+          - -n
+          - vm.swappiness
+      register: edge_host_live_swappiness
+      changed_when: false
+      check_mode: false
+      when: edge_host_sysctl_apply | bool
+
+    - name: Apply live vm.swappiness value when drifted
+      ansible.builtin.command:
+        argv:
+          - sysctl
+          - -w
+          - "vm.swappiness={{ edge_host_swappiness }}"
+      changed_when: true
+      when:
+        - edge_host_sysctl_apply | bool
+        - (edge_host_live_swappiness.stdout | default('') | trim) != (edge_host_swappiness | string)
+
+    - name: Install policycoreutils-python-utils for swapfile SELinux fcontext management
+      ansible.builtin.dnf:
+        name: policycoreutils-python-utils
+        state: present
+      register: edge_host_semanage_pkg
+      when:
+        - edge_host_swap_create_file | bool
+        - edge_host_swap_manage_selinux | bool
+        - (ansible_facts['selinux']['status'] | default('disabled')) == 'enabled'
+
+    - name: Check existing persistent SELinux fcontext rules for swapfile
+      ansible.builtin.command:
+        argv:
+          - semanage
+          - fcontext
+          - -l
+          - -C
+      register: edge_host_semanage_fcontexts
+      changed_when: false
+      check_mode: false
+      when:
+        - edge_host_swap_create_file | bool
+        - edge_host_swap_manage_selinux | bool
+        - (ansible_facts['selinux']['status'] | default('disabled')) == 'enabled'
+        - not ansible_check_mode or not (edge_host_semanage_pkg.changed | default(false))
+
+    - name: Persist swapfile_t SELinux fcontext mapping for swapfile
+      ansible.builtin.command:
+        argv:
+          - semanage
+          - fcontext
+          - -a
+          - -t
+          - swapfile_t
+          - "{{ edge_host_swap_file | regex_escape }}"
+      changed_when: true
+      when:
+        - edge_host_swap_create_file | bool
+        - edge_host_swap_manage_selinux | bool
+        - (ansible_facts['selinux']['status'] | default('disabled')) == 'enabled'
+        - not ansible_check_mode or not (edge_host_semanage_pkg.changed | default(false))
+        - (edge_host_swap_file | regex_escape) not in (edge_host_semanage_fcontexts.stdout | default(''))
+
+    - name: Check whether swapfile exists
+      ansible.builtin.stat:
+        path: "{{ edge_host_swap_file }}"
+      register: edge_host_swap_stat
+      when: (edge_host_swap_create_file | bool) or (edge_host_swap_swapon | bool)
+
+    - name: Create swapfile
+      ansible.builtin.command:
+        argv:
+          - dd
+          - if=/dev/zero
+          - "of={{ edge_host_swap_file }}"
+          - bs=1M
+          - "count={{ edge_host_swap_size_mb }}"
+        creates: "{{ edge_host_swap_file }}"
+      when:
+        - edge_host_swap_create_file | bool
+        - not (edge_host_swap_stat.stat.exists | default(false))
+
+    - name: Enforce secure ownership, mode, and SELinux type on swapfile
+      ansible.builtin.file:
+        path: "{{ edge_host_swap_file }}"
+        owner: root
+        group: root
+        mode: '0600'
+        setype: >-
+          {{
+            'swapfile_t'
+            if ((edge_host_swap_manage_selinux | bool) and ((ansible_facts['selinux']['status'] | default('disabled')) == 'enabled'))
+            else omit
+          }}
+      when:
+        - edge_host_swap_create_file | bool
+        - (edge_host_swap_stat.stat.exists | default(false)) or not ansible_check_mode
+
+    - name: Check swapfile filesystem signature
+      ansible.builtin.command:
+        argv:
+          - blkid
+          - -o
+          - value
+          - -s
+          - TYPE
+          - "{{ edge_host_swap_file }}"
+      register: edge_host_swap_blkid
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      when:
+        - edge_host_swap_create_file | bool
+        - (edge_host_swap_stat.stat.exists | default(false)) or not ansible_check_mode
+
+    - name: Format swapfile with mkswap when unformatted
+      ansible.builtin.command:
+        argv:
+          - mkswap
+          - "{{ edge_host_swap_file }}"
+      changed_when: true
+      when:
+        - edge_host_swap_create_file | bool
+        - (edge_host_swap_stat.stat.exists | default(false)) or not ansible_check_mode
+        - (edge_host_swap_blkid.stdout | default('') | trim) != 'swap'
+
+    - name: Read active swap devices from /proc/swaps
+      ansible.builtin.slurp:
+        path: /proc/swaps
+      register: edge_host_proc_swaps
+      when:
+        - edge_host_swap_swapon | bool
+        - (edge_host_swap_stat.stat.exists | default(false)) or not ansible_check_mode
+
+    - name: Enable swapfile when inactive
+      ansible.builtin.command:
+        argv:
+          - swapon
+          - "{{ edge_host_swap_file }}"
+      changed_when: true
+      when:
+        - edge_host_swap_swapon | bool
+        - (edge_host_swap_stat.stat.exists | default(false)) or not ansible_check_mode
+        - edge_host_swap_file not in (edge_host_proc_swaps.content | default('') | b64decode)
+
+    - name: Persist swapfile mount in /etc/fstab with nofail safeguard
+      ansible.posix.mount:
+        path: none
+        src: "{{ edge_host_swap_file }}"
+        fstype: swap
+        opts: sw,nofail
+        state: present
+      when: edge_host_swap_create_file | bool
+
+- name: Configure unattended security updates via dnf-automatic
+  when: edge_host_dnf_automatic_enabled | bool
+  tags:
+    - edge
+    - updates
+  block:
+    - name: Install dnf-automatic package
+      ansible.builtin.dnf:
+        name: dnf-automatic
+        state: present
+      register: edge_host_dnf_automatic_pkg
+
+    - name: Render /etc/dnf/automatic.conf
+      ansible.builtin.template:
+        src: automatic.conf.j2
+        dest: /etc/dnf/automatic.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Ensure dnf-automatic.timer systemd drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/dnf-automatic.timer.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: edge_host_dnf_automatic_manage_timer | bool
+
+    - name: Render dnf-automatic.timer schedule override drop-in
+      ansible.builtin.template:
+        src: dnf-automatic-timer-override.conf.j2
+        dest: /etc/systemd/system/dnf-automatic.timer.d/override.conf
+        owner: root
+        group: root
+        mode: '0644'
+      register: edge_host_dnf_automatic_timer_override
+      when: edge_host_dnf_automatic_manage_timer | bool
+
+    - name: Enable and start dnf-automatic.timer
+      ansible.builtin.systemd_service:
+        name: dnf-automatic.timer
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if (edge_host_dnf_automatic_timer_override.changed | default(false)) else 'started' }}"
+      when:
+        - edge_host_dnf_automatic_manage_timer | bool
+        - not ansible_check_mode or not (edge_host_dnf_automatic_pkg.changed | default(false))
+
+- name: Configure firewalld for edge gateway
+  when: edge_host_firewalld_enabled | bool
+  tags:
+    - edge
+    - firewall
+  block:
+    - name: Install firewalld package
+      ansible.builtin.dnf:
+        name: firewalld
+        state: present
+      register: edge_host_firewalld_pkg
+
+    - name: Enable and start firewalld service
+      ansible.builtin.systemd_service:
+        name: firewalld
+        enabled: true
+        state: started
+      when:
+        - edge_host_firewalld_manage_service | bool
+        - not ansible_check_mode or not (edge_host_firewalld_pkg.changed | default(false))
+
+    - name: Resolve effective public firewalld ports
+      ansible.builtin.set_fact:
+        edge_host_firewalld_public_ports_effective: >-
+          {{
+            edge_host_firewalld_base_ports
+            + (edge_host_firewalld_olm_ports if (edge_host_enable_olm_port | bool) else [])
+          }}
+
+    - name: Allow edge proxy and WireGuard ports in firewalld public zone
+      ansible.posix.firewalld:
+        zone: public
+        port: "{{ item }}"
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: "{{ edge_host_firewalld_public_ports_effective }}"
+      when:
+        - edge_host_firewalld_manage_service | bool
+        - not ansible_check_mode or not (edge_host_firewalld_pkg.changed | default(false))
+
+    - name: Disable unneeded services in firewalld public zone
+      ansible.posix.firewalld:
+        zone: public
+        service: "{{ item }}"
+        permanent: true
+        immediate: true
+        state: disabled
+      loop: "{{ edge_host_firewalld_disabled_public_services }}"
+      when:
+        - edge_host_firewalld_manage_service | bool
+        - not ansible_check_mode or not (edge_host_firewalld_pkg.changed | default(false))
+
+    - name: Place Tailscale interfaces in firewalld trusted zone
+      ansible.posix.firewalld:
+        zone: trusted
+        interface: "{{ item }}"
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: "{{ edge_host_firewalld_trusted_interfaces }}"
+      when:
+        - edge_host_firewalld_manage_service | bool
+        - not ansible_check_mode or not (edge_host_firewalld_pkg.changed | default(false))
+
+    - name: Query current firewalld default zone
+      ansible.builtin.command:
+        argv:
+          - firewall-cmd
+          - --get-default-zone
+      register: edge_host_firewalld_current_default_zone
+      changed_when: false
+      check_mode: false
+      when:
+        - edge_host_firewalld_manage_service | bool
+        - not ansible_check_mode or not (edge_host_firewalld_pkg.changed | default(false))
+
+    - name: Enforce firewalld default zone after zone rules and trusted interfaces are converged
+      ansible.builtin.command:
+        argv:
+          - firewall-cmd
+          - "--set-default-zone={{ edge_host_firewalld_default_zone }}"
+      changed_when: true
+      when:
+        - edge_host_firewalld_manage_service | bool
+        - not ansible_check_mode or not (edge_host_firewalld_pkg.changed | default(false))
+        - (edge_host_firewalld_current_default_zone.stdout | default('') | trim) != edge_host_firewalld_default_zone

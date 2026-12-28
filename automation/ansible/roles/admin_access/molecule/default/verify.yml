@@ -24,8 +24,65 @@
           - expected_sudo_group in (admin_access_user_groups.stdout.split())
 
     - name: Validate sudoers drop-in syntax
-      ansible.builtin.command: "/usr/sbin/visudo -csf /etc/sudoers.d/{{ expected_user }}"
+      ansible.builtin.command: "/usr/sbin/visudo -csf /etc/sudoers.d/zz-admin-access-{{ expected_user }}"
       changed_when: false
+
+    - name: Stat legacy sudoers drop-in path
+      ansible.builtin.stat:
+        path: "/etc/sudoers.d/{{ expected_user }}"
+      register: admin_access_legacy_sudoers
+
+    - name: Assert legacy sudoers drop-in is absent
+      ansible.builtin.assert:
+        that:
+          - not admin_access_legacy_sudoers.stat.exists
+
+    - name: Simulate GCP google-sudoers group to test lexical override precedence
+      ansible.builtin.group:
+        name: google-sudoers
+        state: present
+
+    - name: Add administrative user to simulated google-sudoers group
+      ansible.builtin.user:
+        name: "{{ expected_user }}"
+        groups: google-sudoers
+        append: true
+
+    - name: Write simulated google_sudoers NOPASSWD drop-in
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/google_sudoers
+        content: "%google-sudoers ALL=(ALL:ALL) NOPASSWD:ALL\n"
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -csf %s
+
+    - name: Inspect effective sudo privileges for administrative user
+      ansible.builtin.command: "sudo -l -U {{ expected_user }}"
+      register: admin_access_sudo_list
+      changed_when: false
+
+    - name: Assert zz-admin-access drop-in defeats google_sudoers NOPASSWD
+      ansible.builtin.assert:
+        that:
+          - admin_access_sudo_list_all_lines | length > 0
+          - "'NOPASSWD' not in (admin_access_sudo_list_all_lines[-1])"
+      vars:
+        admin_access_sudo_list_all_lines: >-
+          {{ admin_access_sudo_list.stdout_lines | select('search', '\(ALL\s*:\s*ALL\)') | list }}
+
+    - name: Probe non-interactive passwordless sudo escalation as administrative user
+      ansible.builtin.command: sudo -n -u root true
+      become: true
+      become_user: "{{ expected_user }}"
+      register: admin_access_nopasswd_probe
+      changed_when: false
+      failed_when: false
+
+    - name: Assert non-interactive passwordless sudo escalation is denied
+      ansible.builtin.assert:
+        that:
+          - admin_access_nopasswd_probe.rc != 0
 
     - name: Read authorized_keys for administrative user
       ansible.builtin.slurp:

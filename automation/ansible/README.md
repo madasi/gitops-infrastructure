@@ -64,6 +64,12 @@ ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rota
 - **Subnet routing:** `inventory/host_vars/pve-dell01.yml` declares `tailscale_advertise_routes: ["192.168.1.0/24"]`, which automatically enables both IPv4 and IPv6 forwarding by rendering `/etc/sysctl.d/99-tailscale.conf` atomically. By default (`tailscale_preserve_ipv6_slaac: true`), the role also preserves IPv6 SLAAC per uplink interface using slash-first syntax (`-net/ipv6/conf/<iface>/accept_ra=2`, safe for VLAN interfaces with dots and persisted across reboots by `udev` / `systemd-sysctl` without changing global `net.ipv6.conf.default.accept_ra`), ordered strictly above `net.ipv6.conf.all.forwarding=1` both in the file and during live application so active RA default routes are not purged. When `tailscale_ipv6_slaac_interfaces` is empty (auto-detect), the role inspects `default_ipv6.interface` and `default_ipv4.interface` and leaves interfaces with live `accept_ra == 0` untouched (such as Rocky Linux 10 NetworkManager or `systemd-networkd` userspace RA managers); set `tailscale_ipv6_slaac_interfaces` explicitly to override. All other hosts keep forwarding disabled by default. When a subnet router is demoted, the role removes `/etc/sysctl.d/99-tailscale.conf` and leaves live kernel forwarding and `accept_ra=2` untouched until reboot by default so co-located services (such as Docker or Kubernetes) are not disrupted. Passing `-e tailscale_disable_ip_forwarding_on_remove=true` (on initial demotion or a follow-up rerun) checks remaining persistent sysctl files first, warns and skips any key still enabled by another config file, and resets unconflicted forwarding keys directly without a blanket `sysctl --system` reload (live `accept_ra=2` remains until reboot).
 - **90-day auth key expiry warnings:** Optionally store `tailscale_authkey_expires: "YYYY-MM-DD"` encrypted alongside `tailscale_authkey` in `secrets.sops.yaml`. The role emits a non-fatal warning when the key is within 14 days of expiry (or already expired) so bootstrap/DR key rot is caught during routine runs.
 
+### Cloud Edge Baseline Notes (`playbooks/bootstrap-edge.yaml`)
+
+- **Role composition:** Runs `admin_access`, `edge_host`, and `tailscale` against `[edge_hosts]` (kept strictly separate from `[homelab]` LAN defaults).
+- **Sudoers precedence (`admin_access`):** Writes `/etc/sudoers.d/zz-admin-access-<user>` with explicit `PASSWD: ALL` (when `admin_access_sudo_passwordless` is `false`) and removes any legacy `/etc/sudoers.d/<user>` file so cloud-agent drop-ins (such as `google_sudoers` `%google-sudoers ALL=(ALL:ALL) NOPASSWD:ALL`) cannot silently grant passwordless root escalation under `sudoers(5)` last-match-wins evaluation.
+- **Rocky Linux 10 edge baseline (`edge_host`):** Asserts EL 10+ and SELinux enforcing mode, configures a 2 GiB `/swapfile` (persisted with `swapfile_t` SELinux fcontext when SELinux is enabled and `sw,nofail` in `/etc/fstab`) plus `vm.swappiness=10` in `/etc/sysctl.d/99-edge-host.conf`, enables unattended security updates via `dnf-automatic.timer` (systemd drop-in override scheduling `*-*-* 03:00:00` with `60m` randomized delay for a 03:00-04:00 window, `random_sleep = 0`, `systemd_inhibit = yes`, `reboot = never`), and configures `firewalld` (enforces `public` as the default zone, allows `80/tcp`, `443/tcp`, `51820/udp`, optional `21820/udp` via `edge_host_enable_olm_port: true`, disables `cockpit` in `public`, retains `ssh` in `public` for GCP IAP break-glass, and places `tailscale0` in `trusted`).
+
 ### Proxmox OpenTofu Provisioner Notes (`playbooks/bootstrap-proxmox-tofu.yaml`)
 
 - **Proxmox VE 9+ / Debian 13 (`trixie`) minimum:** `proxmox_tofu_user` requires Debian 13 (`trixie`) or newer and uses Proxmox VE 9 privileges (such as `VM.GuestAgent.Audit` in place of removed `VM.Monitor`), failing fast on EOL Debian 12 / Proxmox VE 8 hosts.
@@ -104,5 +110,8 @@ cd ../tailscale
 molecule test
 
 cd ../proxmox_tofu_user
+molecule test
+
+cd ../edge_host
 molecule test
 ```

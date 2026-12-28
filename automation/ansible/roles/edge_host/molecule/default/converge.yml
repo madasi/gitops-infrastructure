@@ -1,0 +1,17 @@
+---
+- name: Converge edge_host role
+  hosts: all
+  vars:
+    # Avoid /swapfile inside Docker CI: GitHub Actions Ubuntu runners mount /swapfile
+    # on the host, which appears in the container's /proc/swaps and causes mkswap to abort.
+    edge_host_swap_file: /var/tmp/molecule-swapfile
+    edge_host_swap_create_file: true
+    edge_host_swap_size_mb: 16
+    edge_host_swap_swapon: false
+    edge_host_sysctl_apply: false
+    edge_host_assert_selinux_enforcing: false
+    edge_host_dnf_automatic_manage_timer: true
+    edge_host_firewalld_manage_service: true
+    edge_host_enable_olm_port: true
+  roles:
+    - role: edge_host
