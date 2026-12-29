@@ -97,6 +97,72 @@
         state: present
       register: docker_engine_packages_install
 
+- name: Ensure EL 10 xt_addrtype kernel module is available for Docker networking
+  when: docker_engine_install_kernel_modules | bool
+  tags:
+    - docker
+    - install
+  block:
+    - name: Install kernel-modules-extra package for EL 10 Docker networking
+      ansible.builtin.dnf:
+        name: kernel-modules-extra
+        state: present
+      register: docker_engine_kernel_modules_extra_install
+
+    - name: Check whether xt_addrtype kernel module is available for the running kernel
+      ansible.builtin.command:
+        argv:
+          - modprobe
+          - -n
+          - xt_addrtype
+      register: docker_engine_xt_addrtype_check
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Attempt to install kernel-modules-extra matching the running kernel
+      ansible.builtin.dnf:
+        name: "kernel-modules-extra-{{ ansible_facts['kernel'] }}"
+        state: present
+      register: docker_engine_running_kernel_modules_install
+      failed_when: false
+      when:
+        - (docker_engine_xt_addrtype_check.rc | default(1) | int) != 0
+        - not (ansible_check_mode and (docker_engine_kernel_modules_extra_install.changed | default(false)))
+
+    - name: Re-check whether xt_addrtype kernel module is available for the running kernel
+      ansible.builtin.command:
+        argv:
+          - modprobe
+          - -n
+          - xt_addrtype
+      register: docker_engine_xt_addrtype_recheck
+      changed_when: false
+      failed_when: false
+      when:
+        - (docker_engine_xt_addrtype_check.rc | default(1) | int) != 0
+        - not ansible_check_mode
+
+    - name: Assert xt_addrtype kernel module is available for the running kernel
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((docker_engine_xt_addrtype_check.rc | default(1) | int) == 0)
+            or ((docker_engine_xt_addrtype_recheck.rc | default(1) | int) == 0)
+        fail_msg: >-
+          Kernel module xt_addrtype (required by dockerd on EL 10) is not available for running
+          kernel {{ ansible_facts['kernel'] }}. If dnf-automatic installed a newer kernel,
+          reboot the host into the updated kernel (for which kernel-modules-extra is installed)
+          and re-run this playbook.
+      when: >-
+        not (
+          ansible_check_mode
+          and (
+            (docker_engine_kernel_modules_extra_install.changed | default(false))
+            or (docker_engine_running_kernel_modules_install.changed | default(false))
+          )
+        )
+
 - name: Configure hardened Docker daemon settings
   tags:
     - docker
@@ -183,6 +249,15 @@
         - docker_engine_group_entry is not string
         - docker_engine_current_users != docker_engine_desired_users
 
+    - name: Check whether docker systemd service is already active
+      ansible.builtin.systemd_service:
+        name: docker
+      register: docker_engine_service_prestate
+      check_mode: false
+      when:
+        - docker_engine_manage_service | bool
+        - not ansible_check_mode or not (docker_engine_packages_install.changed | default(false))
+
     - name: Enable and optionally start docker systemd service
       ansible.builtin.systemd_service:
         name: docker
@@ -191,3 +266,9 @@
       when:
         - docker_engine_manage_service | bool
         - not ansible_check_mode or not (docker_engine_packages_install.changed | default(false))
+
+- name: Flush Docker daemon handlers before downstream roles
+  ansible.builtin.meta: flush_handlers
+  tags:
+    - docker
+    - config

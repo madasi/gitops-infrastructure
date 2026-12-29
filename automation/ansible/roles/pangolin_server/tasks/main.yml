@@ -172,6 +172,7 @@
   tags:
     - pangolin
     - config
+    - deploy
 
 - name: Ensure Pangolin directory layout exists with restrictive permissions
   ansible.builtin.file:
@@ -290,7 +291,7 @@
               - --strip-components=1
             owner: root
             group: root
-          notify: Restart traefik service
+          notify: Recreate traefik service
 
         - name: Record extracted Badger localPlugin SHA-256 marker
           ansible.builtin.copy:
@@ -318,6 +319,19 @@
       register: pangolin_server_config_stat
       check_mode: false
 
+    - name: Fail closed if db.sqlite exists without config.yml
+      ansible.builtin.assert:
+        that:
+          - >-
+            (pangolin_server_config_stat.stat.exists | default(false))
+            or (pangolin_server_confirm_secret_rotated | bool)
+        fail_msg: >-
+          Refusing to write config.yml because Pangolin database db.sqlite exists while
+          on-disk config.yml is missing (cannot verify server.secret matches the initialized
+          database). Restore config.yml from backup or confirm pangolin_server_secret matches
+          db.sqlite and re-run with -e pangolin_server_confirm_secret_rotated=true.
+      when: pangolin_server_db_stat.stat.exists | default(false)
+
     - name: Read existing Pangolin config.yml for secret drift check
       ansible.builtin.slurp:
         path: "{{ pangolin_server_install_dir }}/config/pangolin/config.yml"
@@ -332,13 +346,20 @@
       ansible.builtin.assert:
         that:
           - >-
-            (((pangolin_server_existing_config_raw.content | b64decode | from_yaml).server.secret | default('')) == pangolin_server_secret)
-            or (pangolin_server_confirm_secret_rotated | bool)
+            (pangolin_server_confirm_secret_rotated | bool)
+            or (
+              (
+                (
+                  (pangolin_server_existing_config_raw.content | b64decode | from_yaml)
+                  | default({}, true)
+                ).get('server', {}) | default({}, true)
+              ).get('secret', '') == pangolin_server_secret
+            )
         fail_msg: >-
           Refusing to overwrite server.secret on an initialized Pangolin database (db.sqlite exists).
-          Stop pangolin, back up config/pangolin/db/, rotate via pangctl rotate-server-secret using a
-          RAM-backed tmpfs env file, update SOPS interactively, and re-run with
-          -e pangolin_server_confirm_secret_rotated=true.
+          Stop and remove pangolin (docker compose rm -sf pangolin), back up config/pangolin/db/,
+          rotate via pangctl rotate-server-secret using a 0700 RAM-backed tmpfs directory, update
+          SOPS interactively, and re-run with -e pangolin_server_confirm_secret_rotated=true.
       no_log: true
       when:
         - pangolin_server_db_stat.stat.exists | default(false)
@@ -377,6 +398,7 @@
     owner: root
     group: root
     mode: '0640'
+  notify: Restart traefik service
   tags:
     - pangolin
     - config
@@ -389,6 +411,7 @@
     group: root
     mode: '0640'
     validate: "{{ 'docker compose -f %s config --quiet' if (pangolin_server_validate_compose | bool) else omit }}"
+  register: pangolin_server_compose_rendered
   tags:
     - pangolin
     - config

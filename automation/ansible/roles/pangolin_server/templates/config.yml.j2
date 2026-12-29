@@ -1,9 +1,11 @@
 # Managed by Ansible (roles/pangolin_server).
 # WARNING: Changing server.secret after initial startup breaks decryption of stored
-# secrets in config/pangolin/db/db.sqlite. Stop pangolin, back up config/pangolin/db/,
-# rotate via one-shot `docker compose run --rm --no-deps --env-file ... pangolin sh -c
-# 'exec pangctl rotate-server-secret --old-secret "$OLD_SECRET" --new-secret "$NEW_SECRET"'`,
-# update SOPS interactively, and re-run with -e pangolin_server_confirm_secret_rotated=true.
+# secrets in config/pangolin/db/db.sqlite. Stop and remove pangolin
+# (docker compose rm -sf pangolin), back up config/pangolin/db/, rotate via one-shot
+# `docker compose run --rm --no-deps --env-file ... pangolin sh -c
+# 'exec pangctl rotate-server-secret --old-secret "$OLD_SECRET" --new-secret "$NEW_SECRET"'`
+# using a 0700 RAM-backed tmpfs directory, update SOPS interactively, and re-run with
+# -e pangolin_server_confirm_secret_rotated=true so :Z MCS labels are applied cleanly on recreate.
 gerbil:
   start_port: {{ pangolin_server_wireguard_port | int }}
   base_endpoint: {{ pangolin_server_dashboard_domain | to_json }}

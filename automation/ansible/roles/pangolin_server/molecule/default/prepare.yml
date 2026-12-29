@@ -2,6 +2,7 @@
 - name: Prepare rocky-10 container with Docker Engine CLI and Compose v2
   hosts: all
   vars:
+    docker_engine_install_kernel_modules: false
     docker_engine_start_service: false
   roles:
     - role: docker_engine

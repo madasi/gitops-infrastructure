@@ -68,6 +68,9 @@ services:
     container_name: traefik
     restart: unless-stopped
     network_mode: "service:gerbil"
+    labels:
+      io.pangolin.badger-version: {{ pangolin_server_badger_version | to_json }}
+      io.pangolin.badger-sha256: {{ pangolin_server_badger_archive_sha256 | to_json }}
     cap_drop:
       - ALL
     cap_add:
@@ -77,6 +80,7 @@ services:
         condition: service_healthy
       gerbil:
         condition: service_started
+        restart: true
     deploy:
       resources:
         limits:

@@ -133,6 +133,11 @@
           - "'./config/traefik-plugins:/plugins-local:ro,Z' in pangolin_server_compose_doc.services.traefik.volumes"
           - "'./config/letsencrypt:/letsencrypt:Z' in pangolin_server_compose_doc.services.traefik.volumes"
           - "'healthcheck' in pangolin_server_compose_doc.services.traefik"
+          - pangolin_server_compose_doc.services.traefik.labels['io.pangolin.badger-version'] == 'v1.7.0'
+          - >-
+            pangolin_server_compose_doc.services.traefik.labels['io.pangolin.badger-sha256'] ==
+            'aec9d86b152e73efe5b151569f395ba6343c4e1ef6559ee8b00af8ce34e9e8a2'
+          - pangolin_server_compose_doc.services.traefik.depends_on.gerbil.restart is sameas true
           - "'51820:51820/udp' in pangolin_server_compose_doc.services.gerbil.ports"
           - "'21820:21820/udp' in pangolin_server_compose_doc.services.gerbil.ports"
           - pangolin_server_compose_doc.networks.default.enable_ipv6 is sameas true
@@ -159,6 +164,9 @@
           - pangolin_server_traefik_doc.api.dashboard is sameas false
           - "'plugins' not in pangolin_server_traefik_doc.experimental"
           - pangolin_server_traefik_doc.experimental.localPlugins.badger.moduleName == 'github.com/fosrl/badger'
+          - pangolin_server_traefik_doc.entryPoints.web.transport.respondingTimeouts.readTimeout == '60s'
+          - pangolin_server_traefik_doc.entryPoints.web.http.encodedCharacters.allowEncodedSlash is sameas false
+          - pangolin_server_traefik_doc.entryPoints.web.http.encodedCharacters.allowEncodedQuestionMark is sameas false
           - pangolin_server_traefik_doc.entryPoints.websecure.transport.respondingTimeouts.readTimeout == '60s'
           - pangolin_server_traefik_doc.entryPoints.websecure.http.encodedCharacters.allowEncodedSlash is sameas false
           - pangolin_server_traefik_doc.entryPoints.websecure.http.encodedCharacters.allowEncodedQuestionMark is sameas false
@@ -335,6 +343,73 @@
           - pangolin_server_verify_guard_ok.rc == 0
           - pangolin_server_verify_secret not in (pangolin_server_verify_guard_ok.stdout | default(''))
           - pangolin_server_verify_alt_secret not in (pangolin_server_verify_guard_ok.stdout | default(''))
+      no_log: true
+
+    - name: Remove config.yml while leaving db.sqlite to test missing-config fail-closed guard
+      ansible.builtin.file:
+        path: /tmp/molecule-secret-guard/config/pangolin/config.yml
+        state: absent
+
+    - name: Verify converge fails closed when db.sqlite exists without config.yml
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - -e
+          - pangolin_server_install_dir=/tmp/molecule-secret-guard
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_server_verify_missing_cfg_fail
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert missing-config secret guard failed closed without leaking secrets
+      ansible.builtin.assert:
+        that:
+          - pangolin_server_verify_missing_cfg_fail.rc != 0
+          - pangolin_server_verify_secret not in (pangolin_server_verify_missing_cfg_fail.stdout | default(''))
+          - pangolin_server_verify_secret not in (pangolin_server_verify_missing_cfg_fail.stderr | default(''))
+      no_log: true
+
+    - name: Verify converge proceeds on missing config.yml when pangolin_server_confirm_secret_rotated=true
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - -e
+          - pangolin_server_install_dir=/tmp/molecule-secret-guard
+          - -e
+          - pangolin_server_confirm_secret_rotated=true
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_server_verify_missing_cfg_ok
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert confirmed missing-config check succeeded without leaking secrets
+      ansible.builtin.assert:
+        that:
+          - pangolin_server_verify_missing_cfg_ok.rc == 0
+          - pangolin_server_verify_secret not in (pangolin_server_verify_missing_cfg_ok.stdout | default(''))
+          - pangolin_server_verify_secret not in (pangolin_server_verify_missing_cfg_ok.stderr | default(''))
       no_log: true
 
     - name: Remove isolated secret-guard test directory

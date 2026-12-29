@@ -7,3 +7,4 @@
   when:
     - docker_engine_manage_service | bool
     - docker_engine_start_service | bool
+    - (docker_engine_service_prestate.status.ActiveState | default('')) == 'active'

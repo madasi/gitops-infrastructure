@@ -29,6 +29,10 @@ docker_engine_log_max_size: 10m
 docker_engine_log_max_file: "3"
 docker_engine_daemon_extra_config: {}
 
+# Install EL 10 kernel-modules-extra (xt_addrtype) required by dockerd iptables rules;
+# disable only in container-based Molecule suites sharing a non-EL host kernel.
+docker_engine_install_kernel_modules: true
+
 # Service management (disable start_service only in DinD-free Molecule containers)
 docker_engine_manage_service: true
 docker_engine_start_service: true
