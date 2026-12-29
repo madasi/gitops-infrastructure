@@ -1,0 +1,43 @@
+---
+# Package installation from official signed Docker CE EL repository (never curl | bash)
+docker_engine_prereq_packages:
+  - ca-certificates
+docker_engine_repo_baseurl: "https://download.docker.com/linux/rhel/{{ ansible_facts['distribution_major_version'] }}/$basearch/stable"
+docker_engine_gpg_key_url: "https://download.docker.com/linux/rhel/gpg"
+docker_engine_gpg_key_path: /etc/pki/rpm-gpg/RPM-GPG-KEY-docker-ce
+# Verified GPG fingerprint: 060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35
+# (Docker Release (CE rpm) <docker@docker.com>)
+docker_engine_gpg_keyring_sha256: "e6c650e0700b1bf4868b693b30761b926844befc8a0acb7ac0dd9b1faf1b7423"
+docker_engine_repo_gpgcheck: true
+
+docker_engine_packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-compose-plugin
+
+# Hardened daemon.json defaults
+docker_engine_daemon_config_path: /etc/docker/daemon.json
+docker_engine_selinux_enabled: true
+docker_engine_ip6tables: true
+docker_engine_icc: false
+docker_engine_live_restore: true
+docker_engine_no_new_privileges: true
+docker_engine_userland_proxy: false
+docker_engine_log_driver: json-file
+docker_engine_log_max_size: 10m
+docker_engine_log_max_file: "3"
+docker_engine_daemon_extra_config: {}
+
+# Install EL 10 kernel-modules-extra (xt_addrtype) required by dockerd iptables rules;
+# disable only in container-based Molecule suites sharing a non-EL host kernel.
+docker_engine_install_kernel_modules: true
+
+# Service management (disable start_service only in DinD-free Molecule containers)
+docker_engine_manage_service: true
+docker_engine_start_service: true
+docker_engine_validate_daemon_config: true
+
+# Deliberately empty by default: docker group membership is root-equivalent and
+# would bypass PASSWD: ALL sudoers enforcement.
+docker_engine_users: []

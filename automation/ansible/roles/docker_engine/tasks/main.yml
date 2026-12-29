@@ -1,0 +1,274 @@
+---
+- name: Assert target OS is RedHat / EL 10 or newer
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'RedHat'
+      - (ansible_facts['distribution_major_version'] | int) >= 10
+    fail_msg: >-
+      docker_engine role only supports RedHat/EL 10+ hosts; got
+      {{ ansible_facts['os_family'] }} {{ ansible_facts['distribution_major_version'] }}.
+  tags:
+    - docker
+    - install
+    - config
+
+- name: Assert pinned SHA-256 digest is configured for Docker GPG key
+  ansible.builtin.assert:
+    that:
+      - docker_engine_gpg_keyring_sha256 is string
+      - docker_engine_gpg_keyring_sha256 == (docker_engine_gpg_keyring_sha256 | trim)
+      - docker_engine_gpg_keyring_sha256 is regex('^[0-9a-fA-F]{64}$')
+    fail_msg: >-
+      docker_engine_gpg_keyring_sha256 must be a valid untrimmed 64-character SHA-256 hex digest.
+  tags:
+    - docker
+    - install
+
+- name: Validate docker_engine_users is a list of valid POSIX usernames
+  ansible.builtin.assert:
+    that:
+      - docker_engine_users is sequence
+      - docker_engine_users is not string
+      - docker_engine_users is not mapping
+      - (docker_engine_users | select('string') | list | length) == (docker_engine_users | length)
+      - (docker_engine_users | map('trim') | list) == docker_engine_users
+      - (docker_engine_users | select('string') | select('match', '^[a-z_][a-z0-9_-]{0,31}$') | list | length) == (docker_engine_users | length)
+      - "'\n' not in (docker_engine_users | join(''))"
+    fail_msg: >-
+      docker_engine_users must be a list of valid POSIX username strings.
+  tags:
+    - docker
+    - config
+
+- name: Install Docker Engine from official signed EL repository
+  tags:
+    - docker
+    - install
+  block:
+    - name: Install prerequisite packages for Docker repository
+      ansible.builtin.dnf:
+        name: "{{ docker_engine_prereq_packages }}"
+        state: present
+
+    - name: Ensure RPM GPG key directory exists
+      ansible.builtin.file:
+        path: /etc/pki/rpm-gpg
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Check whether pinned Docker GPG key file already exists
+      ansible.builtin.stat:
+        path: "{{ docker_engine_gpg_key_path }}"
+      register: docker_engine_gpg_key_stat
+      check_mode: false
+
+    - name: Download official Docker RPM GPG key with pinned SHA-256 checksum
+      ansible.builtin.get_url:
+        url: "{{ docker_engine_gpg_key_url }}"
+        dest: "{{ docker_engine_gpg_key_path }}"
+        checksum: "sha256:{{ docker_engine_gpg_keyring_sha256 }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Import pinned Docker RPM GPG key into RPM database
+      ansible.builtin.rpm_key:
+        state: present
+        key: "{{ docker_engine_gpg_key_path }}"
+      when: (docker_engine_gpg_key_stat.stat.exists | default(false)) or not ansible_check_mode
+
+    - name: Configure official signed Docker CE DNF repository
+      ansible.builtin.yum_repository:
+        name: docker-ce-stable
+        description: "Docker CE Stable - $basearch"
+        file: docker-ce
+        baseurl: "{{ docker_engine_repo_baseurl }}"
+        enabled: true
+        gpgcheck: true
+        repo_gpgcheck: "{{ docker_engine_repo_gpgcheck | bool }}"
+        gpgkey: "file://{{ docker_engine_gpg_key_path }}"
+        mode: '0644'
+
+    - name: Install Docker Engine packages
+      ansible.builtin.dnf:
+        name: "{{ docker_engine_packages }}"
+        state: present
+      register: docker_engine_packages_install
+
+- name: Ensure EL 10 xt_addrtype kernel module is available for Docker networking
+  when: docker_engine_install_kernel_modules | bool
+  tags:
+    - docker
+    - install
+  block:
+    - name: Install kernel-modules-extra package for EL 10 Docker networking
+      ansible.builtin.dnf:
+        name: kernel-modules-extra
+        state: present
+      register: docker_engine_kernel_modules_extra_install
+
+    - name: Check whether xt_addrtype kernel module is available for the running kernel
+      ansible.builtin.command:
+        argv:
+          - modprobe
+          - -n
+          - xt_addrtype
+      register: docker_engine_xt_addrtype_check
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Attempt to install kernel-modules-extra matching the running kernel
+      ansible.builtin.dnf:
+        name: "kernel-modules-extra-{{ ansible_facts['kernel'] }}"
+        state: present
+      register: docker_engine_running_kernel_modules_install
+      failed_when: false
+      when:
+        - (docker_engine_xt_addrtype_check.rc | default(1) | int) != 0
+        - not (ansible_check_mode and (docker_engine_kernel_modules_extra_install.changed | default(false)))
+
+    - name: Re-check whether xt_addrtype kernel module is available for the running kernel
+      ansible.builtin.command:
+        argv:
+          - modprobe
+          - -n
+          - xt_addrtype
+      register: docker_engine_xt_addrtype_recheck
+      changed_when: false
+      failed_when: false
+      when:
+        - (docker_engine_xt_addrtype_check.rc | default(1) | int) != 0
+        - not ansible_check_mode
+
+    - name: Assert xt_addrtype kernel module is available for the running kernel
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((docker_engine_xt_addrtype_check.rc | default(1) | int) == 0)
+            or ((docker_engine_xt_addrtype_recheck.rc | default(1) | int) == 0)
+        fail_msg: >-
+          Kernel module xt_addrtype (required by dockerd on EL 10) is not available for running
+          kernel {{ ansible_facts['kernel'] }}. If dnf-automatic installed a newer kernel,
+          reboot the host into the updated kernel (for which kernel-modules-extra is installed)
+          and re-run this playbook.
+      when: >-
+        not (
+          ansible_check_mode
+          and (
+            (docker_engine_kernel_modules_extra_install.changed | default(false))
+            or (docker_engine_running_kernel_modules_install.changed | default(false))
+          )
+        )
+
+- name: Configure hardened Docker daemon settings
+  tags:
+    - docker
+    - config
+  block:
+    - name: Ensure Docker daemon configuration directory exists
+      ansible.builtin.file:
+        path: "{{ docker_engine_daemon_config_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Build effective Docker daemon configuration dictionary
+      ansible.builtin.set_fact:
+        docker_engine_daemon_config: >-
+          {{
+            {
+              'selinux-enabled': (docker_engine_selinux_enabled | bool),
+              'ip6tables': (docker_engine_ip6tables | bool),
+              'icc': (docker_engine_icc | bool),
+              'live-restore': (docker_engine_live_restore | bool),
+              'no-new-privileges': (docker_engine_no_new_privileges | bool),
+              'userland-proxy': (docker_engine_userland_proxy | bool),
+              'log-driver': (docker_engine_log_driver | string),
+              'log-opts': {
+                'max-size': (docker_engine_log_max_size | string),
+                'max-file': (docker_engine_log_max_file | string),
+              },
+            } | combine(docker_engine_daemon_extra_config, recursive=true)
+          }}
+
+    - name: Render Docker daemon configuration file
+      ansible.builtin.template:
+        src: daemon.json.j2
+        dest: "{{ docker_engine_daemon_config_path }}"
+        owner: root
+        group: root
+        mode: '0644'
+        validate: "{{ 'dockerd --validate --config-file %s' if (docker_engine_validate_daemon_config | bool) else omit }}"
+      notify: Restart docker service
+
+    - name: Query current docker group membership
+      ansible.builtin.getent:
+        database: group
+        key: docker
+        fail_key: false
+      check_mode: false
+      when: not ansible_check_mode or not (docker_engine_packages_install.changed | default(false))
+
+    - name: Compute current and desired docker group membership
+      ansible.builtin.set_fact:
+        docker_engine_group_entry: "{{ (ansible_facts.getent_group | default({})).get('docker') }}"
+        docker_engine_current_users: >-
+          {{
+            (
+              (ansible_facts.getent_group | default({})).get('docker')[2].split(',')
+              | reject('equalto', '')
+              | unique
+              | sort
+            )
+            if (
+              (ansible_facts.getent_group | default({})).get('docker') is sequence
+              and (ansible_facts.getent_group | default({})).get('docker') is not string
+              and ((ansible_facts.getent_group | default({})).get('docker') | length) >= 3
+              and ((ansible_facts.getent_group | default({})).get('docker')[2] | length) > 0
+            )
+            else []
+          }}
+        docker_engine_desired_users: "{{ docker_engine_users | unique | sort }}"
+      when: not ansible_check_mode or not (docker_engine_packages_install.changed | default(false))
+
+    - name: Converge exact docker group membership
+      ansible.builtin.command:
+        argv:
+          - gpasswd
+          - -M
+          - "{{ docker_engine_desired_users | join(',') }}"
+          - docker
+      changed_when: true
+      when:
+        - not ansible_check_mode or not (docker_engine_packages_install.changed | default(false))
+        - docker_engine_group_entry is sequence
+        - docker_engine_group_entry is not string
+        - docker_engine_current_users != docker_engine_desired_users
+
+    - name: Check whether docker systemd service is already active
+      ansible.builtin.systemd_service:
+        name: docker
+      register: docker_engine_service_prestate
+      check_mode: false
+      when:
+        - docker_engine_manage_service | bool
+        - not ansible_check_mode or not (docker_engine_packages_install.changed | default(false))
+
+    - name: Enable and optionally start docker systemd service
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: "{{ 'started' if (docker_engine_start_service | bool) else omit }}"
+      when:
+        - docker_engine_manage_service | bool
+        - not ansible_check_mode or not (docker_engine_packages_install.changed | default(false))
+
+- name: Flush Docker daemon handlers before downstream roles
+  ansible.builtin.meta: flush_handlers
+  tags:
+    - docker
+    - config

@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  author: madasi
+  description: Deploy pinned Pangolin, Gerbil, and Traefik server stack via Docker Compose v2 on EL 10
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: EL
+      versions:
+        - "10"
+
+dependencies: []

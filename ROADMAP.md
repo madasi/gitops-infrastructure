@@ -9,7 +9,7 @@ Establish the core virtualization platform, secure the network perimeter, and im
 - [x] Architectural documentation (ADRs 0000 through 0014) and automation privilege traceability matrix (`docs/architecture/access-and-privilege-matrix.md`).
 - [x] Initial bare-metal Proxmox VE 9.x (Debian 13 `trixie`) hypervisor baseline, deb822 no-subscription APT repos, and Tailscale OOB mesh on `pve-dell01`.
 - [x] SOPS + `age` two-file secret management (`secrets.sops.yaml` vs. `generated.sops.yaml`), client-side AES-GCM encrypted OpenTofu state, and least-privilege `--privsep 1` Proxmox API provisioning.
-- [x] Modular Ansible capability roles (`admin_access`, `proxmox_host`, `technitium_dns`, `dns_records`, `tailscale`, `proxmox_tofu_user`) validated by Docker Molecule suites behind a single merge-blocking CI gate (`Required CI Checks Passed`).
+- [x] Modular Ansible capability roles (`admin_access`, `proxmox_host`, `technitium_dns`, `dns_records`, `tailscale`, `proxmox_tofu_user`, `edge_host`, `docker_engine`, `pangolin_server`) validated by Docker Molecule suites behind a single merge-blocking CI gate (`Required CI Checks Passed`).
 - [ ] Provision remaining standalone Proxmox VE 9.x hypervisors (`pve-acer`, `pve-dell02`), harden via Ansible, enroll in Tailscale OOB mesh (verifying Tailscale SSH ACL rules for `tag:server` on each added node), and mint scoped OpenTofu tokens.
 - [x] Migrate `dns-primary` LXC to OpenTofu-managed Debian 13 (`trixie`) template ownership (`proxmox_download_file`) and verify `inside.madasi.com` DNS automation (ADR 0013; live VMID `153` rebuilt on Debian 13 with steady-state `tofu plan` reporting no changes).
 - [ ] Cut over residential DHCP clients from the AT&T BGW620 gateway to Technitium DNS/DHCP (ADR 0013).

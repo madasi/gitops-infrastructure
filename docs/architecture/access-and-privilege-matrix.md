@@ -175,3 +175,35 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | **Manage domain name technical configurations** (single target public domain) | **Granted** | Required by `go-gandi/gandi` to manage `A` and `AAAA` LiveDNS records for the edge gateway and proxied public apps |
 | Billing, renewals, domain transfers, other domains | **Denied** | Limits blast radius strictly to DNS records of the single managed public domain |
 | Domain ownership verification record checkbox | **Denied** | Unneeded subset; LiveDNS technical configuration already covers `A`/`AAAA` CRUD |
+
+---
+
+## 8. Edge Docker Engine & Pangolin Server (`docker_engine` / `pangolin_server`)
+
+| Attribute | Value |
+| :--- | :--- |
+| **Principals & Runtime** | Host `docker.service` (installed from the official signed EL 10 Docker CE repository with pinned GPG key SHA-256) and root-managed Compose v2 stack under `/opt/pangolin/` (`pangolin`, `gerbil`, `traefik`) |
+| **Code Authority** | `automation/ansible/roles/docker_engine/`, `automation/ansible/roles/pangolin_server/`, and `automation/ansible/playbooks/deploy-pangolin-edge.yaml` |
+| **Secret Storage** | `pangolin_server_secret` and `pangolin_acme_email` encrypted in the private environment companion repository's `edge_hosts` SOPS file (`no_log: true`, rendered `config.yml` and `traefik_config.yml` at mode `0600`) |
+| **Rotation** | Rotating `pangolin_server_secret` after first startup requires stopping and removing `pangolin` (`docker compose rm -sf pangolin`), backing up `config/pangolin/db/`, running `pangctl rotate-server-secret` via a one-shot `docker compose run --rm --no-deps --env-file` backed by a `0700` RAM-only `tmpfs` directory, updating SOPS interactively (never via `sops set` CLI argv), and re-running the playbook with `-e pangolin_server_confirm_secret_rotated=true` so SELinux `:Z` MCS labels are freshly applied on recreate |
+
+### Granted Capabilities & Explicit Denials
+
+| Capability / Setting | Status | Rationale |
+| :--- | :--- | :--- |
+| `selinux-enabled: true` in `/etc/docker/daemon.json` | **Granted** | Enforces `container_t` confinement and per-container MCS `:Z` isolation on SELinux-enforcing EL 10 hosts rather than leaving containers in `spc_t` |
+| `cap_drop: [ALL]` on all three services with minimal `cap_add` (`NET_ADMIN` on `gerbil`, `NET_BIND_SERVICE` on `traefik`, none on `pangolin`) | **Granted** | Grants only WireGuard interface management to `gerbil` and privileged port binding (`:80`/`:443`) to `traefik` inside `gerbil`'s network namespace |
+| `CAP_SYS_MODULE` on `gerbil` | **Denied** | Host preloads the `wireguard` kernel module via `/etc/modules-load.d/wireguard.conf` and `modprobe`, eliminating container-driven kernel module loading |
+| Split SELinux `:Z` volume mounts (`config/pangolin`, `config/gerbil`, `config/letsencrypt`, `config/traefik:ro,Z`, `config/traefik-plugins:ro,Z`) | **Granted** | Isolates per-container data under enforcing SELinux without MCS label collisions; Traefik config and verified Badger plugin source are mounted read-only |
+| `deploy.resources.limits.pids` (`256` `pangolin`, `256` `traefik`, `128` `gerbil`), `@sha256:` pinned multi-arch image digests, and SHA-256-verified Badger `v1.7.0` `localPlugins` | **Granted** | Bounds fork/goroutine exhaustion and eliminates mutable image tags and unverified runtime plugin downloads |
+| `ip6tables: true` + private IPv6 ULA `/64` Compose bridge | **Granted** | Preserves real IPv6 client source addresses and supports dual-stack WireGuard (`51820/udp`) |
+| `docker_engine_users: []` (`docker` group membership, converged exactly via `gpasswd -M`) | **Denied** | Membership in the `docker` group is root-equivalent and would bypass explicit `PASSWD: ALL` sudoers controls; unauthorized members are revoked |
+| Traefik `serversTransport.insecureSkipVerify`, `allowEncodedSlash`, `allowEncodedQuestionMark` | **Denied (`false`)** | Fails closed on upstream TLS verification and preserves Traefik v3 encoded-path defenses (all overridable via role variables if an app requires an exception) |
+| Traefik `readTimeout: "60s"`, permanent HTTPS redirect, HSTS (`stsSeconds: 31536000`, `stsIncludeSubdomains: false`), and loopback-only `ping` (`127.0.0.1:8082`) | **Granted** | Mitigates Slowloris OOM on the 192 MiB `traefik` cap, enforces HTTPS on the dashboard domain, and removes `/ping` from public `:80` |
+| Pangolin `flags.disable_user_create_org` | **Granted (`true`)** | Prevents invited non-admin users from creating separate Pangolin organizations |
+| Pangolin `flags.enable_integration_api` | **Denied (`false`)** | Reduces exposed API surface and key-management overhead until declarative Blueprints are justified |
+| Traefik `api.insecure` and `api.dashboard` | **Denied (`false`)** | Prevents exposing the unauthenticated Traefik control API or dashboard |
+| Pangolin and Traefik anonymous telemetry (`anonymous_usage`, `sendAnonymousUsage`, `checkNewVersion`) | **Denied (`false`)** | Keeps edge gateway runtime free of outbound usage telemetry |
+| Gandi LiveDNS PAT on the edge host | **Denied** | Traefik uses HTTP-01 challenges on `:80`, so DNS write credentials never reside on the internet-facing VM |
+
+> **Operational note (`service:gerbil` network-namespace coupling):** Because `traefik` uses `network_mode: "service:gerbil"`, `depends_on.gerbil.restart: true` cascades Compose-initiated `gerbil` restarts/updates to `traefik`. However, out-of-band `docker restart gerbil` or manual container replacement outside Compose still detaches `traefik` from the live network namespace until `traefik` is also recreated (`docker compose -f /opt/pangolin/docker-compose.yml up -d --force-recreate traefik`).

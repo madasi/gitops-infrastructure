@@ -1,0 +1,12 @@
+---
+- name: Install Docker Engine and deploy Pangolin edge gateway stack
+  hosts: edge_hosts
+  become: true
+
+  roles:
+    - role: docker_engine
+      tags:
+        - docker
+    - role: pangolin_server
+      tags:
+        - pangolin

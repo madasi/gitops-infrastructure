@@ -1,0 +1,69 @@
+---
+# Installation directory & preflight controls
+pangolin_server_install_dir: /opt/pangolin
+pangolin_server_assert_docker_present: true
+pangolin_server_validate_compose: true
+pangolin_server_manage_stack: true
+pangolin_server_compose_pull: policy
+pangolin_server_load_kernel_modules: true
+pangolin_server_confirm_secret_rotated: false
+
+# Pinned container images (@sha256: multi-arch OCI digests; avoid :latest)
+pangolin_server_pangolin_image: "docker.io/fosrl/pangolin:1.29.0@sha256:2fab62ff84532d3fbab30e0842225eff35abdd70eb274c13e8648fc9d8674640"
+pangolin_server_gerbil_image: "docker.io/fosrl/gerbil:1.6.1@sha256:03f61662b13d711e2c5f54238deaafe898a718d72dcec38cf0041ad4b932d9d2"
+pangolin_server_traefik_image: "docker.io/traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09"
+
+# SHA-256-verified Traefik Badger localPlugin (avoid Badger v1.8.0 hash bug & runtime pulls)
+pangolin_server_badger_version: "v1.7.0"
+pangolin_server_badger_archive_url: "https://github.com/fosrl/badger/archive/refs/tags/{{ pangolin_server_badger_version }}.tar.gz"
+pangolin_server_badger_archive_sha256: "aec9d86b152e73efe5b151569f395ba6343c4e1ef6559ee8b00af8ce34e9e8a2"
+
+# Domains & secrets (must be supplied by inventory / SOPS; role fails closed if empty)
+pangolin_server_base_domain: ""
+pangolin_server_dashboard_domain: ""
+pangolin_server_acme_email: ""
+pangolin_server_secret: ""
+
+# ACME, logging, telemetry, and feature flags
+pangolin_server_acme_ca_server: "https://acme-v02.api.letsencrypt.org/directory"
+pangolin_server_log_level: info
+pangolin_server_traefik_log_level: INFO
+pangolin_server_telemetry_anonymous_usage: false
+pangolin_server_traefik_send_anonymous_usage: false
+pangolin_server_require_email_verification: false
+pangolin_server_disable_signup_without_invite: true
+pangolin_server_disable_user_create_org: true
+pangolin_server_allow_raw_resources: true
+pangolin_server_enable_integration_api: false
+
+# Hardened Traefik proxy defaults (all overridable via role variables)
+pangolin_server_traefik_read_timeout: "60s"
+pangolin_server_traefik_allow_encoded_slash: false
+pangolin_server_traefik_allow_encoded_question_mark: false
+pangolin_server_traefik_insecure_skip_verify: false
+pangolin_server_traefik_ping_address: "127.0.0.1:8082"
+pangolin_server_traefik_hsts_seconds: 31536000
+
+# Dual-stack Compose bridge network and exposed ports
+pangolin_server_network_name: pangolin
+pangolin_server_enable_ipv6: true
+pangolin_server_ipv4_subnet: "172.30.10.0/24"
+pangolin_server_ipv6_subnet: "fd7a:9c3e:4b12:1::/64"
+pangolin_server_wireguard_port: 51820
+pangolin_server_olm_port: 21820
+pangolin_server_enable_olm_port: false
+
+# SELinux mount labeling ('Z' for private per-container relabeling on enforcing EL 10 hosts)
+pangolin_server_selinux_mount_label: Z
+
+# Conservative memory & PID limits (sized for 1 GiB RAM edge VM with swap)
+pangolin_server_pangolin_memory_limit: 512m
+pangolin_server_traefik_memory_limit: 192m
+pangolin_server_gerbil_memory_limit: 128m
+pangolin_server_pangolin_pids_limit: 256
+pangolin_server_traefik_pids_limit: 256
+pangolin_server_gerbil_pids_limit: 128
+
+# Docker json-file log rotation
+pangolin_server_log_max_size: 10m
+pangolin_server_log_max_file: "3"

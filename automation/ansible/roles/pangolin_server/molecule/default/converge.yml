@@ -1,0 +1,13 @@
+---
+- name: Converge pangolin_server role
+  hosts: all
+  vars:
+    pangolin_server_base_domain: example.invalid
+    pangolin_server_dashboard_domain: pangolin.example.invalid
+    pangolin_server_acme_email: molecule-test@example.invalid
+    pangolin_server_secret: molecule-test-only-pangolin-server-secret-0123456789abcdef012345
+    pangolin_server_enable_olm_port: true
+    pangolin_server_load_kernel_modules: false
+    pangolin_server_manage_stack: false
+  roles:
+    - role: pangolin_server

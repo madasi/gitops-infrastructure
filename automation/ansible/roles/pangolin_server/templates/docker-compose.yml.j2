@@ -1,0 +1,117 @@
+{% set rw_suffix = ':' ~ pangolin_server_selinux_mount_label if (pangolin_server_selinux_mount_label | length) > 0 else '' %}
+{% set ro_suffix = ':ro,' ~ pangolin_server_selinux_mount_label if (pangolin_server_selinux_mount_label | length) > 0 else ':ro' %}
+# Managed by Ansible (roles/pangolin_server).
+name: pangolin
+
+services:
+  pangolin:
+    image: {{ pangolin_server_pangolin_image | to_json }}
+    container_name: pangolin
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          memory: {{ pangolin_server_pangolin_memory_limit | to_json }}
+          pids: {{ pangolin_server_pangolin_pids_limit | int }}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: {{ pangolin_server_log_max_size | to_json }}
+        max-file: {{ pangolin_server_log_max_file | string | to_json }}
+    volumes:
+      - "./config/pangolin:/app/config{{ rw_suffix }}"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/"]
+      interval: "10s"
+      timeout: "10s"
+      retries: 15
+
+  gerbil:
+    image: {{ pangolin_server_gerbil_image | to_json }}
+    container_name: gerbil
+    restart: unless-stopped
+    depends_on:
+      pangolin:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: {{ pangolin_server_gerbil_memory_limit | to_json }}
+          pids: {{ pangolin_server_gerbil_pids_limit | int }}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: {{ pangolin_server_log_max_size | to_json }}
+        max-file: {{ pangolin_server_log_max_file | string | to_json }}
+    command:
+      - "--reachableAt=http://gerbil:3004"
+      - "--generateAndSaveKeyTo=/var/config/key"
+      - "--remoteConfig=http://pangolin:3001/api/v1/"
+    volumes:
+      - "./config/gerbil:/var/config{{ rw_suffix }}"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - "{{ pangolin_server_wireguard_port | int }}:{{ pangolin_server_wireguard_port | int }}/udp"
+{% if pangolin_server_enable_olm_port | bool %}
+      - "{{ pangolin_server_olm_port | int }}:{{ pangolin_server_olm_port | int }}/udp"
+{% endif %}
+      - "443:443"
+      - "80:80"
+
+  traefik:
+    image: {{ pangolin_server_traefik_image | to_json }}
+    container_name: traefik
+    restart: unless-stopped
+    network_mode: "service:gerbil"
+    labels:
+      io.pangolin.badger-version: {{ pangolin_server_badger_version | to_json }}
+      io.pangolin.badger-sha256: {{ pangolin_server_badger_archive_sha256 | to_json }}
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    depends_on:
+      pangolin:
+        condition: service_healthy
+      gerbil:
+        condition: service_started
+        restart: true
+    deploy:
+      resources:
+        limits:
+          memory: {{ pangolin_server_traefik_memory_limit | to_json }}
+          pids: {{ pangolin_server_traefik_pids_limit | int }}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: {{ pangolin_server_log_max_size | to_json }}
+        max-file: {{ pangolin_server_log_max_file | string | to_json }}
+    command:
+      - "--configFile=/etc/traefik/traefik_config.yml"
+    volumes:
+      - "./config/traefik:/etc/traefik{{ ro_suffix }}"
+      - "./config/traefik-plugins:/plugins-local{{ ro_suffix }}"
+      - "./config/letsencrypt:/letsencrypt{{ rw_suffix }}"
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping", "--configFile=/etc/traefik/traefik_config.yml"]
+      interval: "15s"
+      timeout: "5s"
+      retries: 3
+      start_period: "10s"
+
+networks:
+  default:
+    driver: bridge
+    name: {{ pangolin_server_network_name | to_json }}
+{% if pangolin_server_enable_ipv6 | bool %}
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: {{ pangolin_server_ipv4_subnet | to_json }}
+        - subnet: {{ pangolin_server_ipv6_subnet | to_json }}
+{% endif %}
