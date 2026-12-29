@@ -411,7 +411,6 @@
     group: root
     mode: '0640'
     validate: "{{ 'docker compose -f %s config --quiet' if (pangolin_server_validate_compose | bool) else omit }}"
-  register: pangolin_server_compose_rendered
   tags:
     - pangolin
     - config
