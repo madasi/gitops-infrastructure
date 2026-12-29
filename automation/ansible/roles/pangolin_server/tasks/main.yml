@@ -89,6 +89,17 @@
       - pangolin_server_traefik_ping_address == (pangolin_server_traefik_ping_address | trim)
       - "'\n' not in pangolin_server_traefik_ping_address"
       - pangolin_server_traefik_ping_address is regex('^127\.0\.0\.1:[0-9]{2,5}$')
+      - pangolin_server_traefik_alias_headers_strategy in ['keep', 'delete', 'reject']
+      - pangolin_server_traefik_tls_min_version in ['VersionTLS12', 'VersionTLS13']
+      - pangolin_server_traefik_tls_curve_preferences is sequence
+      - pangolin_server_traefik_tls_curve_preferences is not string
+      - (pangolin_server_traefik_tls_curve_preferences | length) >= 1
+      - >-
+        (pangolin_server_traefik_tls_curve_preferences | select('string') | list | length)
+        == (pangolin_server_traefik_tls_curve_preferences | length)
+      - >-
+        (pangolin_server_traefik_tls_curve_preferences | map('regex_search', '^[A-Za-z0-9]+$') | select('string') | list | length)
+        == (pangolin_server_traefik_tls_curve_preferences | length)
       - (pangolin_server_pangolin_pids_limit | int) >= 32
       - (pangolin_server_traefik_pids_limit | int) >= 32
       - (pangolin_server_gerbil_pids_limit | int) >= 32
@@ -96,7 +107,9 @@
       Invalid pangolin_server configuration: verify untrimmed valid domain names, pinned non-:latest
       image references, semver badger plugin version (vX.Y.Z) with 64-hex SHA-256 archive digest,
       selinux_mount_label in ['', 'Z', 'z'], valid IPv4/IPv6 ULA /64 subnets, valid distinct UDP
-      ports (1-65535), valid Traefik read_timeout, loopback ping address, and pids_limit >= 32.
+      ports (1-65535), valid Traefik read_timeout, loopback ping address, alias_headers_strategy
+      (keep/delete/reject), TLS min_version (VersionTLS12/VersionTLS13), non-empty curve_preferences,
+      and pids_limit >= 32.
   tags:
     - pangolin
     - preflight

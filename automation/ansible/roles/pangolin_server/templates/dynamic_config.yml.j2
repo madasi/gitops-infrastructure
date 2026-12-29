@@ -1,4 +1,13 @@
 # Managed by Ansible (roles/pangolin_server).
+tls:
+  options:
+    default:
+      minVersion: {{ pangolin_server_traefik_tls_min_version | to_json }}
+      curvePreferences:
+{% for curve in pangolin_server_traefik_tls_curve_preferences %}
+        - {{ curve | to_json }}
+{% endfor %}
+
 http:
   middlewares:
     badger:

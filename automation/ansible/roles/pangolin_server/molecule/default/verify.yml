@@ -165,20 +165,27 @@
           - "'plugins' not in pangolin_server_traefik_doc.experimental"
           - pangolin_server_traefik_doc.experimental.localPlugins.badger.moduleName == 'github.com/fosrl/badger'
           - pangolin_server_traefik_doc.entryPoints.web.transport.respondingTimeouts.readTimeout == '60s'
+          - pangolin_server_traefik_doc.entryPoints.web.http.aliasHeadersStrategy == 'reject'
           - pangolin_server_traefik_doc.entryPoints.web.http.encodedCharacters.allowEncodedSlash is sameas false
           - pangolin_server_traefik_doc.entryPoints.web.http.encodedCharacters.allowEncodedQuestionMark is sameas false
           - pangolin_server_traefik_doc.entryPoints.websecure.transport.respondingTimeouts.readTimeout == '60s'
+          - pangolin_server_traefik_doc.entryPoints.websecure.http.aliasHeadersStrategy == 'reject'
           - pangolin_server_traefik_doc.entryPoints.websecure.http.encodedCharacters.allowEncodedSlash is sameas false
           - pangolin_server_traefik_doc.entryPoints.websecure.http.encodedCharacters.allowEncodedQuestionMark is sameas false
           - pangolin_server_traefik_doc.entryPoints['traefik-internal'].address == '127.0.0.1:8082'
+          - pangolin_server_traefik_doc.entryPoints['traefik-internal'].http.aliasHeadersStrategy == 'reject'
           - pangolin_server_traefik_doc.serversTransport.insecureSkipVerify is sameas false
           - pangolin_server_traefik_doc.ping.entryPoint == 'traefik-internal'
           - "'filePath' not in pangolin_server_traefik_doc.log"
           - pangolin_server_traefik_doc.accessLog == {}
 
-    - name: Assert Traefik dynamic config enforces permanent HTTPS redirect, HSTS, and drops dead ws-router
+    - name: Assert Traefik dynamic config enforces PQ TLS 1.3, permanent HTTPS redirect, HSTS, and drops dead ws-router
       ansible.builtin.assert:
         that:
+          - pangolin_server_dynamic_doc.tls.options.default.minVersion == 'VersionTLS13'
+          - >-
+            pangolin_server_dynamic_doc.tls.options.default.curvePreferences ==
+            ['X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024']
           - "'pangolin.example.invalid' in pangolin_server_dynamic_doc.http.routers['next-router'].rule"
           - "'pangolin.example.invalid' in pangolin_server_dynamic_doc.http.routers['api-router'].rule"
           - "'ws-router' not in pangolin_server_dynamic_doc.http.routers"
