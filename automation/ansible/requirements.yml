@@ -1,8 +1,17 @@
 ---
+# Pinned to immutable upstream GitHub commit SHAs so CI and local installs
+# do not depend on galaxy.ansible.com availability or mutable tags.
+# Install with: ansible-galaxy collection install --no-deps -r automation/ansible/requirements.yml
 collections:
-  - name: community.sops
-    version: "2.5.1"
-  - name: ansible.posix
-    version: "2.2.2"
-  - name: community.docker
-    version: "5.4.2"
+  - name: https://github.com/ansible-collections/community.sops.git
+    type: git
+    version: 8762b3e3622adbcebd6dee8c6e20da15c93a27e7 # 2.5.1
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c # 2.2.2
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f # 1.1.5 (required by community.docker)
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: ade613b433b4511d918141ad926b88b5c623a207 # 5.4.2

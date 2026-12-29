@@ -93,7 +93,7 @@ ANSIBLE_CONFIG=automation/ansible/ansible.cfg \
 ## Installing Pinned Collections
 
 ```bash
-ansible-galaxy collection install -r automation/ansible/requirements.yml
+ansible-galaxy collection install --no-deps -r automation/ansible/requirements.yml
 ```
 
 ## Running Molecule Role Tests Locally
