@@ -33,6 +33,7 @@ pangolin_server_traefik_send_anonymous_usage: false
 pangolin_server_require_email_verification: false
 pangolin_server_disable_signup_without_invite: true
 pangolin_server_disable_user_create_org: true
+pangolin_server_disable_enterprise_features: true
 pangolin_server_allow_raw_resources: true
 pangolin_server_enable_integration_api: false
 
