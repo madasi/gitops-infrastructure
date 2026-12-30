@@ -9,7 +9,7 @@ pangolin_server_load_kernel_modules: true
 pangolin_server_confirm_secret_rotated: false
 
 # Pinned container images (@sha256: multi-arch OCI digests; avoid :latest)
-pangolin_server_pangolin_image: "docker.io/fosrl/pangolin:1.29.0@sha256:2fab62ff84532d3fbab30e0842225eff35abdd70eb274c13e8648fc9d8674640"
+pangolin_server_pangolin_image: "docker.io/fosrl/pangolin:1.29.1@sha256:4e6e293a9a55f7822c382268e0fec41a0ded844dd80be52f152734a7c2845cfd"
 pangolin_server_gerbil_image: "docker.io/fosrl/gerbil:1.6.1@sha256:03f61662b13d711e2c5f54238deaafe898a718d72dcec38cf0041ad4b932d9d2"
 pangolin_server_traefik_image: "docker.io/traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09"
 
@@ -62,8 +62,9 @@ pangolin_server_enable_olm_port: false
 # SELinux mount labeling ('Z' for private per-container relabeling on enforcing EL 10 hosts)
 pangolin_server_selinux_mount_label: Z
 
-# Conservative memory & PID limits (sized for 1 GiB RAM edge VM with swap)
-pangolin_server_pangolin_memory_limit: 512m
+# Conservative memory & PID limits (sized for 1 GiB RAM + 2 GiB swap edge VM;
+# 768m gives Node.js V8 ~384 MB auto-heap headroom vs ~256 MB OOM at 512m)
+pangolin_server_pangolin_memory_limit: 768m
 pangolin_server_traefik_memory_limit: 192m
 pangolin_server_gerbil_memory_limit: 128m
 pangolin_server_pangolin_pids_limit: 256
