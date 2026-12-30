@@ -3,6 +3,9 @@ global:
   checkNewVersion: false
   sendAnonymousUsage: {{ pangolin_server_traefik_send_anonymous_usage | bool | lower }}
 
+core:
+  strictTLSOptions: true
+
 api:
   insecure: false
   dashboard: false

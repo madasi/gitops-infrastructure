@@ -160,6 +160,7 @@
         that:
           - pangolin_server_traefik_doc.global.sendAnonymousUsage is sameas false
           - pangolin_server_traefik_doc.global.checkNewVersion is sameas false
+          - pangolin_server_traefik_doc.core.strictTLSOptions is sameas true
           - pangolin_server_traefik_doc.api.insecure is sameas false
           - pangolin_server_traefik_doc.api.dashboard is sameas false
           - "'plugins' not in pangolin_server_traefik_doc.experimental"
