@@ -133,6 +133,10 @@
           - "'./config/traefik-plugins:/plugins-local:ro,Z' in pangolin_server_compose_doc.services.traefik.volumes"
           - "'./config/letsencrypt:/letsencrypt:Z' in pangolin_server_compose_doc.services.traefik.volumes"
           - "'healthcheck' in pangolin_server_compose_doc.services.traefik"
+          - pangolin_server_compose_doc.services.traefik.healthcheck.interval == '30s'
+          - pangolin_server_compose_doc.services.traefik.healthcheck.timeout == '10s'
+          - pangolin_server_compose_doc.services.traefik.healthcheck.retries == 3
+          - pangolin_server_compose_doc.services.traefik.healthcheck.start_period == '15s'
           - pangolin_server_compose_doc.services.traefik.labels['io.pangolin.badger-version'] == 'v1.7.0'
           - >-
             pangolin_server_compose_doc.services.traefik.labels['io.pangolin.badger-sha256'] ==
