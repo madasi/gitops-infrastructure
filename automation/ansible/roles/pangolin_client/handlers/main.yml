@@ -1,0 +1,9 @@
+---
+- name: Reload systemd and restart pangolin-site
+  ansible.builtin.systemd_service:
+    name: "{{ pangolin_client_service_name }}"
+    daemon_reload: true
+    state: restarted
+  when:
+    - pangolin_client_manage_service | bool
+    - pangolin_client_unit_preexisting.stat.exists | default(false)

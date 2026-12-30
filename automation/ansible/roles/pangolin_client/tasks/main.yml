@@ -1,0 +1,241 @@
+---
+- name: Assert target OS is Debian 13 or newer and architecture matches pinned binary
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+      - (ansible_facts['distribution_major_version'] | int) >= 13
+      - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+      - ('_amd64' not in pangolin_client_binary_name) or ansible_facts['architecture'] == 'x86_64'
+      - ('_arm64' not in pangolin_client_binary_name) or ansible_facts['architecture'] == 'aarch64'
+    fail_msg: >-
+      pangolin_client requires Debian 13+ (got {{ ansible_facts['os_family'] }}
+      {{ ansible_facts['distribution_major_version'] }}) and matching architecture
+      (got {{ ansible_facts['architecture'] }} for {{ pangolin_client_binary_name }}).
+  tags:
+    - pangolin
+    - pangolin_client
+    - preflight
+
+- name: Validate non-secret Pangolin client configuration inputs
+  ansible.builtin.assert:
+    that:
+      - pangolin_client_version is string
+      - pangolin_client_version == (pangolin_client_version | trim)
+      - "'\n' not in pangolin_client_version"
+      - pangolin_client_version is regex('^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$')
+      - pangolin_client_binary_name is string
+      - pangolin_client_binary_name == (pangolin_client_binary_name | trim)
+      - "'\n' not in pangolin_client_binary_name"
+      - pangolin_client_binary_name is regex('^[A-Za-z0-9._-]+$')
+      - pangolin_client_download_url is string
+      - pangolin_client_download_url == (pangolin_client_download_url | trim)
+      - "'\n' not in pangolin_client_download_url"
+      - pangolin_client_download_url is regex('^https://[^\s]+$')
+      - pangolin_client_binary_sha256 is string
+      - pangolin_client_binary_sha256 == (pangolin_client_binary_sha256 | trim)
+      - "'\n' not in pangolin_client_binary_sha256"
+      - pangolin_client_binary_sha256 is regex('^[0-9a-fA-F]{64}$')
+      - pangolin_client_endpoint is string
+      - pangolin_client_endpoint == (pangolin_client_endpoint | trim)
+      - "'\n' not in pangolin_client_endpoint"
+      - pangolin_client_endpoint is regex("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^\\s\"']*)?$")
+      - pangolin_client_service_name is string
+      - pangolin_client_service_name == (pangolin_client_service_name | trim)
+      - pangolin_client_service_name is regex('^[a-z][a-z0-9_-]*$')
+      - pangolin_client_user is string
+      - pangolin_client_user == (pangolin_client_user | trim)
+      - pangolin_client_user is regex('^[a-z][a-z0-9_-]*$')
+      - pangolin_client_group is string
+      - pangolin_client_group == (pangolin_client_group | trim)
+      - pangolin_client_group is regex('^[a-z][a-z0-9_-]*$')
+      - pangolin_client_log_level in ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL']
+      - (pangolin_client_mtu | int) >= 1280
+      - (pangolin_client_mtu | int) <= 1500
+      - pangolin_client_restart_sec is string
+      - pangolin_client_restart_sec is regex('^[1-9][0-9]*(s|m|h)?$')
+      - pangolin_client_memory_max is string
+      - pangolin_client_memory_max is regex('^[1-9][0-9]*[KMG]$')
+      - (pangolin_client_tasks_max | int) >= 16
+    fail_msg: >-
+      Invalid pangolin_client configuration: verify semver version, https:// download URL,
+      64-hex SHA-256 checksum, https:// endpoint URL, safe service/user/group identifiers,
+      allowlisted log_level (DEBUG/INFO/WARN/ERROR/FATAL), MTU (1280-1500), restart_sec,
+      memory_max (e.g. 256M), and tasks_max >= 16.
+  tags:
+    - pangolin
+    - pangolin_client
+    - preflight
+    - config
+
+- name: Validate secret Pangolin client credentials
+  ansible.builtin.assert:
+    that:
+      - pangolin_client_site_id is string
+      - pangolin_client_site_id == (pangolin_client_site_id | trim)
+      - (pangolin_client_site_id | length) >= 1
+      - pangolin_client_site_id is regex('^[A-Za-z0-9._-]+$')
+      - pangolin_client_site_secret is string
+      - pangolin_client_site_secret == (pangolin_client_site_secret | trim)
+      - (pangolin_client_site_secret | length) >= 16
+      - pangolin_client_site_secret is regex("^[^\\s\"'#;\\\\]+$")
+    fail_msg: >-
+      pangolin_client_site_id must be a non-empty safe identifier and pangolin_client_site_secret
+      must be at least 16 characters without whitespace, quotes, or shell metacharacters
+      (supply both via SOPS-encrypted inventory variables).
+  no_log: true
+  tags:
+    - pangolin
+    - pangolin_client
+    - preflight
+    - config
+
+- name: Install prerequisite packages for Pangolin site connector
+  ansible.builtin.apt:
+    name: "{{ pangolin_client_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: (pangolin_client_packages | length) > 0
+  tags:
+    - pangolin
+    - pangolin_client
+    - install
+
+- name: Ensure dedicated system group exists for Pangolin site connector
+  ansible.builtin.group:
+    name: "{{ pangolin_client_group }}"
+    system: true
+    state: present
+  tags:
+    - pangolin
+    - pangolin_client
+    - install
+
+- name: Ensure dedicated non-root nologin system user exists for Pangolin site connector
+  ansible.builtin.user:
+    name: "{{ pangolin_client_user }}"
+    group: "{{ pangolin_client_group }}"
+    comment: Pangolin Site Connector
+    home: "/var/lib/{{ pangolin_client_service_name }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+    system: true
+    state: present
+  tags:
+    - pangolin
+    - pangolin_client
+    - install
+
+- name: Check whether Pangolin site systemd unit already exists
+  ansible.builtin.stat:
+    path: "{{ pangolin_client_unit_path }}"
+  register: pangolin_client_unit_preexisting
+  check_mode: false
+  tags:
+    - pangolin
+    - pangolin_client
+    - install
+    - config
+    - service
+
+- name: Check whether Pangolin binary parent directory exists
+  ansible.builtin.stat:
+    path: "{{ pangolin_client_binary_path | dirname }}"
+  register: pangolin_client_bin_dir_stat
+  check_mode: false
+  tags:
+    - pangolin
+    - pangolin_client
+    - install
+
+- name: Check whether Pangolin config directory exists
+  ansible.builtin.stat:
+    path: "{{ pangolin_client_config_dir }}"
+  register: pangolin_client_config_dir_stat
+  check_mode: false
+  tags:
+    - pangolin
+    - pangolin_client
+    - config
+
+- name: Ensure Pangolin binary parent directory exists
+  ansible.builtin.file:
+    path: "{{ pangolin_client_binary_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags:
+    - pangolin
+    - pangolin_client
+    - install
+
+- name: Ensure root-only Pangolin config directory exists
+  ansible.builtin.file:
+    path: "{{ pangolin_client_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  tags:
+    - pangolin
+    - pangolin_client
+    - config
+
+- name: Download checksum-pinned fosrl/cli binary
+  ansible.builtin.get_url:
+    url: "{{ pangolin_client_download_url }}"
+    dest: "{{ pangolin_client_binary_path }}"
+    checksum: "sha256:{{ pangolin_client_binary_sha256 | lower }}"
+    owner: root
+    group: root
+    mode: '0755'
+  when: (not ansible_check_mode) or (pangolin_client_bin_dir_stat.stat.exists | default(false))
+  notify: Reload systemd and restart pangolin-site
+  tags:
+    - pangolin
+    - pangolin_client
+    - install
+
+- name: Render root-only EnvironmentFile for Pangolin site connector
+  ansible.builtin.template:
+    src: pangolin-site.env.j2
+    dest: "{{ pangolin_client_env_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  when: (not ansible_check_mode) or (pangolin_client_config_dir_stat.stat.exists | default(false))
+  notify: Reload systemd and restart pangolin-site
+  tags:
+    - pangolin
+    - pangolin_client
+    - config
+
+- name: Render hardened systemd unit for Pangolin site connector
+  ansible.builtin.template:
+    src: pangolin-site.service.j2
+    dest: "{{ pangolin_client_unit_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd and restart pangolin-site
+  tags:
+    - pangolin
+    - pangolin_client
+    - config
+    - service
+
+- name: Enable and start Pangolin site connector service
+  ansible.builtin.systemd_service:
+    name: "{{ pangolin_client_service_name }}"
+    daemon_reload: true
+    enabled: true
+    state: started
+  when:
+    - pangolin_client_manage_service | bool
+    - (not ansible_check_mode) or (pangolin_client_unit_preexisting.stat.exists | default(false))
+  tags:
+    - pangolin
+    - pangolin_client
+    - service

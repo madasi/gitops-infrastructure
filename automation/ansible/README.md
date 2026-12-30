@@ -24,6 +24,7 @@ ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=tr
 ansible-playbook playbooks/deploy-tailscale.yaml
 ansible-playbook playbooks/bootstrap-edge.yaml
 ansible-playbook playbooks/deploy-pangolin-edge.yaml
+ansible-playbook playbooks/deploy-pangolin-client.yaml
 ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml
 ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rotate_token=true
 ```
@@ -77,6 +78,18 @@ ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rota
 - **Role split:** Composes `docker_engine` (official signed EL 10 Docker CE repo with SHA-256 pinned GPG key, `repo_gpgcheck: true`, EL 10 `kernel-modules-extra` / `xt_addrtype` availability verification with running-kernel mismatch detection, hardened `/etc/docker/daemon.json` with `selinux-enabled: true`, `ip6tables: true`, `icc: false`, `live-restore: true`, `no-new-privileges: true`, `userland-proxy: false`, `json-file` rotation `10m` x `3`, atomic `validate:` checks, handler flush before downstream roles, and exact `docker` group membership convergence defaulting to empty `docker_engine_users`) and `pangolin_server` (host `wireguard` kernel module preload, `cap_drop: [ALL]` without `SYS_MODULE`, `deploy.resources.limits.pids`, `@sha256:` pinned `fosrl/pangolin`, `fosrl/gerbil`, and `traefik` images, SHA-256-verified `github.com/fosrl/badger` `v1.7.0` `localPlugins` bound to `traefik` container labels for SELinux `:ro,Z` recreate, hardened Traefik defaults on both `:80` and `:443` (`aliasHeadersStrategy: reject`, post-quantum-only TLS 1.3 `X25519MLKEM768`/`SecP256r1MLKEM768`/`SecP384r1MLKEM1024`, loopback-only `ping`), `depends_on.gerbil.restart: true`, dual-stack bridge network with private ULA `/64`, split SELinux `:Z` mounts with Traefik config and plugins `:ro,Z`, disabled telemetry/integration API/user org creation, conservative memory limits, and `no_log: true` secret rendering at mode `0600`).
 - **Rotating `server.secret`:** Changing `pangolin_server_secret` after first startup breaks decryption of Pangolin's SQLite database, and the role fails closed when `db.sqlite` exists with a mismatched `server.secret` or missing `config.yml`. Stop and remove `pangolin` (`docker compose rm -sf pangolin`), back up `/opt/pangolin/config/pangolin/db/`, rotate via one-shot `docker compose run --rm --no-deps --env-file` using a `0700` RAM-backed `tmpfs` directory, update SOPS interactively (never via `sops set` CLI argv), and re-run `playbooks/deploy-pangolin-edge.yaml -e pangolin_server_confirm_secret_rotated=true` so Docker re-applies `:Z` MCS labels cleanly when recreating `pangolin`.
 
+### Pangolin Site Connector Notes (`playbooks/deploy-pangolin-client.yaml`)
+
+- **Hardened non-root runtime:** Deploys the checksum-pinned `fosrl/cli` `0.25.0` static binary (`pangolin up site`) on Debian 13+ as dedicated non-root system user `pangolin-site` (`/usr/sbin/nologin`) with zero Linux capabilities (userspace WireGuard; no `CAP_NET_ADMIN`). Strict systemd sandboxing (`ProtectSystem=strict`, `PrivateTmp=true`, `ProtectProc=invisible`, `MemoryDenyWriteExecute=true`, `SystemCallFilter`, `MemoryMax=256M`, `TasksMax=128`) requires `nesting = true` on Proxmox VE 9 / Debian 13 LXCs.
+- **Secret handling & rotation:** Supply `pangolin_client_endpoint` (`https://` only), `pangolin_client_site_id`, and `pangolin_client_site_secret` through inventory and SOPS in the private environment companion repository (**Flint Quill**). The role renders `/etc/pangolin-site/pangolin-site.env` (`0600`, `root:root`, `no_log: true`) so systemd injects credentials via `EnvironmentFile` without exposing them to CLI `argv` or the unprivileged service user on disk. To rotate credentials, regenerate the site secret in the Pangolin dashboard, edit the SOPS file interactively (never via CLI `argv`), and re-run `playbooks/deploy-pangolin-client.yaml`.
+- **Upgrading `fosrl/cli`:** Review upstream release notes for breaking changes, download the target release binary to compute its SHA-256 checksum, remove the temporary download, and update `pangolin_client_version` and `pangolin_client_binary_sha256` together:
+
+```bash
+curl -fsSL https://github.com/fosrl/cli/releases/download/<version>/pangolin-cli_linux_amd64 -o /tmp/pangolin-cli_linux_amd64
+sha256sum /tmp/pangolin-cli_linux_amd64
+rm /tmp/pangolin-cli_linux_amd64
+```
+
 ### Proxmox OpenTofu Provisioner Notes (`playbooks/bootstrap-proxmox-tofu.yaml`)
 
 - **Proxmox VE 9+ / Debian 13 (`trixie`) minimum:** `proxmox_tofu_user` requires Debian 13 (`trixie`) or newer and uses Proxmox VE 9 privileges (such as `VM.GuestAgent.Audit` in place of removed `VM.Monitor`), failing fast on EOL Debian 12 / Proxmox VE 8 hosts.
@@ -126,5 +139,8 @@ cd ../docker_engine
 molecule test
 
 cd ../pangolin_server
+molecule test
+
+cd ../pangolin_client
 molecule test
 ```

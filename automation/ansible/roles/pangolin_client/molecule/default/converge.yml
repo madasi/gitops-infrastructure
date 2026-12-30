@@ -1,0 +1,22 @@
+---
+- name: Converge pangolin_client role
+  hosts: all
+  pre_tasks:
+    - name: Compute SHA-256 checksum of mock pangolin CLI binary
+      ansible.builtin.stat:
+        path: /usr/local/share/mock-pangolin-cli
+        checksum_algorithm: sha256
+      register: pangolin_client_molecule_mock_stat
+      check_mode: false
+      changed_when: false
+      tags:
+        - always
+
+  vars:
+    pangolin_client_download_url: "https://127.0.0.1:18443/0.25.0/pangolin-cli_linux_amd64"
+    pangolin_client_binary_sha256: "{{ pangolin_client_molecule_mock_stat.stat.checksum }}"
+    pangolin_client_endpoint: "https://pangolin.example.invalid"
+    pangolin_client_site_id: "molecule-test-site-id-01"
+    pangolin_client_site_secret: "molecule-test-only-pangolin-site-secret-0123456789abcdef"
+  roles:
+    - role: pangolin_client
