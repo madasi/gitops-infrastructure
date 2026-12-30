@@ -27,7 +27,9 @@ install -d -m 0755 -o root -g root "${GEOIP_DIR}"
 work_dir="$(mktemp -d)"
 trap 'rm -rf "${work_dir}"' EXIT
 
-changed=0
+declare -a pending_editions=()
+declare -A pending_shas=()
+
 for edition in "${EDITIONS[@]}"; do
   sha_url="${BASE_URL}/${edition}/download?suffix=tar.gz.sha256"
   tar_url="${BASE_URL}/${edition}/download?suffix=tar.gz"
@@ -36,7 +38,7 @@ for edition in "${EDITIONS[@]}"; do
   stored_sha_file="${GEOIP_DIR}/.${edition}.tar.gz.sha256"
   dest_mmdb="${GEOIP_DIR}/${edition}.mmdb"
 
-  curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 --netrc-file "${NETRC_FILE}" "${sha_url}" -o "${sha_file}"
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --netrc-file "${NETRC_FILE}" "${sha_url}" -o "${sha_file}"
   expected_sha="$(awk '{print $1}' "${sha_file}" | tr '[:upper:]' '[:lower:]')"
   if ! [[ "${expected_sha}" =~ ^[0-9a-f]{64}$ ]]; then
     echo "Invalid SHA-256 digest returned for ${edition}" >&2
@@ -51,10 +53,10 @@ for edition in "${EDITIONS[@]}"; do
     fi
   fi
 
-  curl -fsSL --proto '=https' --tlsv1.2 --max-time 180 --netrc-file "${NETRC_FILE}" "${tar_url}" -o "${tar_file}"
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 180 --netrc-file "${NETRC_FILE}" "${tar_url}" -o "${tar_file}"
   printf '%s  %s\n' "${expected_sha}" "${tar_file}" | sha256sum -c - >/dev/null
 
-  mapfile -t matches < <(tar -tzf "${tar_file}" | grep -E "^[^/]+/${edition}\\.mmdb$" || true)
+  mapfile -t matches < <(tar --no-wildcards -tzf "${tar_file}" | grep -E "^[A-Za-z0-9._][A-Za-z0-9._-]*/${edition}\\.mmdb$" || true)
   if [ "{{ '${#matches[@]}' }}" -ne 1 ]; then
     echo "Expected exactly 1 ${edition}.mmdb member in tarball, found {{ '${#matches[@]}' }}" >&2
     exit 1
@@ -62,29 +64,42 @@ for edition in "${EDITIONS[@]}"; do
 
   member="${matches[0]}"
   case "${member}" in
-    /*|../*|*/../*|..)
+    /*|./*|../*|*/../*|..|-*)
       echo "Refusing unsafe archive member path for ${edition}" >&2
       exit 1
       ;;
   esac
 
   extracted="${work_dir}/${edition}.mmdb"
-  tar -xzf "${tar_file}" -O "${member}" > "${extracted}"
+  tar --no-wildcards -xzf "${tar_file}" -O -- "${member}" > "${extracted}"
   if [ ! -s "${extracted}" ]; then
     echo "Extracted ${edition}.mmdb is empty" >&2
     exit 1
   fi
 
-  tmp_dest="${GEOIP_DIR}/.${edition}.mmdb.tmp"
-  install -m 0644 -o root -g root "${extracted}" "${tmp_dest}"
-  mv -f "${tmp_dest}" "${dest_mmdb}"
-  printf '%s\n' "${expected_sha}" > "${stored_sha_file}.tmp"
-  chmod 0644 "${stored_sha_file}.tmp"
-  mv -f "${stored_sha_file}.tmp" "${stored_sha_file}"
-  echo "Updated GeoIP ${edition} (${expected_sha:0:12})"
-  changed=1
+  pending_editions+=("${edition}")
+  pending_shas["${edition}"]="${expected_sha}"
 done
 
-if [ "${changed}" -eq 1 ] && [ "${reload_stack}" = true ] && [ -f "${INSTALL_DIR}/docker-compose.yml" ]; then
-  docker compose -f "${INSTALL_DIR}/docker-compose.yml" up -d --force-recreate --no-deps pangolin
+if [ "{{ '${#pending_editions[@]}' }}" -gt 0 ]; then
+  for edition in "${pending_editions[@]}"; do
+    extracted="${work_dir}/${edition}.mmdb"
+    dest_mmdb="${GEOIP_DIR}/${edition}.mmdb"
+    tmp_dest="${GEOIP_DIR}/.${edition}.mmdb.tmp"
+    install -m 0644 -o root -g root "${extracted}" "${tmp_dest}"
+    mv -f "${tmp_dest}" "${dest_mmdb}"
+  done
+
+  if [ "${reload_stack}" = true ] && [ -f "${INSTALL_DIR}/docker-compose.yml" ]; then
+    docker compose -f "${INSTALL_DIR}/docker-compose.yml" up -d --force-recreate --no-deps pangolin
+  fi
+
+  for edition in "${pending_editions[@]}"; do
+    expected_sha="${pending_shas[${edition}]}"
+    stored_sha_file="${GEOIP_DIR}/.${edition}.tar.gz.sha256"
+    printf '%s\n' "${expected_sha}" > "${stored_sha_file}.tmp"
+    chmod 0644 "${stored_sha_file}.tmp"
+    mv -f "${stored_sha_file}.tmp" "${stored_sha_file}"
+    echo "Updated GeoIP ${edition} (${expected_sha:0:12})"
+  done
 fi

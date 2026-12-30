@@ -245,6 +245,7 @@
     - pangolin
     - config
     - deploy
+    - geoip
 
 - name: Ensure Pangolin directory layout exists with restrictive permissions
   ansible.builtin.file:
@@ -495,6 +496,7 @@
         owner: root
         group: root
         mode: '0600'
+      register: pangolin_server_geoip_netrc
       no_log: true
       when: (not ansible_check_mode) or (pangolin_server_geoip_preexisting.results[0].stat.exists | default(false))
 
@@ -523,16 +525,17 @@
         mode: '0644'
       register: pangolin_server_geoip_timer_unit
 
-    - name: Run initial GeoIP database download when any enabled database is missing
+    - name: Run GeoIP database download or validate rotated MaxMind credentials
       ansible.builtin.command:
         argv:
           - /usr/local/libexec/pangolin-geoip-update.sh
           - --no-reload
-      changed_when: true
+      register: pangolin_server_geoip_update
+      changed_when: "'Updated GeoIP ' in (pangolin_server_geoip_update.stdout | default(''))"
       notify: Recreate pangolin service
       when:
         - pangolin_server_geoip_run_initial_update | bool
-        - pangolin_server_geoip_missing_db | bool
+        - (pangolin_server_geoip_missing_db | bool) or (pangolin_server_geoip_netrc.changed | default(false))
         - not ansible_check_mode
 
     - name: Enable and start weekly Pangolin GeoIP updater timer
@@ -544,6 +547,53 @@
       when:
         - pangolin_server_geoip_manage_timer | bool
         - (not ansible_check_mode) or (pangolin_server_geoip_preexisting.results[1].stat.exists | default(false))
+
+- name: Remove MaxMind GeoIP updater timer, script, and credentials when disabled
+  when: not (pangolin_server_geoip_enabled | bool)
+  tags:
+    - pangolin
+    - config
+    - geoip
+  block:
+    - name: Check whether GeoIP updater systemd units exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/pangolin-geoip-update.timer
+        - /etc/systemd/system/pangolin-geoip-update.service
+      register: pangolin_server_geoip_unit_stats
+      check_mode: false
+
+    - name: Stop and disable weekly Pangolin GeoIP updater timer
+      ansible.builtin.systemd_service:
+        name: pangolin-geoip-update.timer
+        enabled: false
+        state: stopped
+      when:
+        - pangolin_server_geoip_manage_timer | bool
+        - pangolin_server_geoip_unit_stats.results[0].stat.exists | default(false)
+
+    - name: Remove GeoIP updater credentials, script, and systemd units
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ pangolin_server_install_dir }}/config/geoip-updater/netrc"
+        - "{{ pangolin_server_install_dir }}/config/geoip-updater"
+        - /usr/local/libexec/pangolin-geoip-update.sh
+        - /etc/systemd/system/pangolin-geoip-update.timer
+        - /etc/systemd/system/pangolin-geoip-update.service
+      register: pangolin_server_geoip_cleanup_files
+
+    - name: Reload systemd after removing GeoIP updater units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when:
+        - pangolin_server_geoip_manage_timer | bool
+        - not ansible_check_mode
+        - >-
+          (pangolin_server_geoip_cleanup_files.results[3].changed | default(false))
+          or (pangolin_server_geoip_cleanup_files.results[4].changed | default(false))
 
 - name: Render Pangolin config.yml with restrictive permissions
   ansible.builtin.template:
@@ -601,9 +651,31 @@
     state: present
     pull: "{{ pangolin_server_compose_pull }}"
     remove_orphans: true
+  register: pangolin_server_compose_up
   when:
     - pangolin_server_manage_stack | bool
     - (not ansible_check_mode) or (pangolin_server_compose_preexisting.stat.exists | default(false))
+  tags:
+    - pangolin
+    - deploy
+
+- name: Record whether Compose convergence already recreated pangolin container
+  ansible.builtin.set_fact:
+    pangolin_server_compose_recreated_pangolin: >-
+      {{
+        (
+          pangolin_server_compose_up.actions | default([])
+          | selectattr('what', 'defined')
+          | selectattr('what', 'equalto', 'container')
+          | selectattr('id', 'defined')
+          | selectattr('id', 'equalto', 'pangolin')
+          | selectattr('status', 'defined')
+          | selectattr('status', 'in', ['Recreated', 'Created'])
+          | list
+          | length
+        ) > 0
+      }}
+  when: pangolin_server_manage_stack | bool
   tags:
     - pangolin
     - deploy
