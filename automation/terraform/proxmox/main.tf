@@ -65,6 +65,11 @@ resource "proxmox_virtual_environment_container" "pangolin_client" {
   initialization {
     hostname = "pangolin-client"
 
+    dns {
+      domain  = "inside.madasi.com"
+      servers = ["192.168.1.53", "1.1.1.1"]
+    }
+
     ip_config {
       ipv4 {
         address = "192.168.1.46/24"
