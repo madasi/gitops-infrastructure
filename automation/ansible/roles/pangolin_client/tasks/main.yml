@@ -15,6 +15,9 @@
     - pangolin
     - pangolin_client
     - preflight
+    - install
+    - config
+    - service
 
 - name: Validate non-secret Pangolin client configuration inputs
   ansible.builtin.assert:
@@ -56,16 +59,36 @@
       - pangolin_client_memory_max is string
       - pangolin_client_memory_max is regex('^[1-9][0-9]*[KMG]$')
       - (pangolin_client_tasks_max | int) >= 16
+      - pangolin_client_binary_path is string
+      - pangolin_client_binary_path == (pangolin_client_binary_path | trim)
+      - pangolin_client_binary_path is regex("^/[^\\s\"']+$")
+      - "'..' not in (pangolin_client_binary_path.split('/'))"
+      - pangolin_client_config_dir is string
+      - pangolin_client_config_dir == (pangolin_client_config_dir | trim)
+      - pangolin_client_config_dir is regex("^/[^\\s\"']+$")
+      - "'..' not in (pangolin_client_config_dir.split('/'))"
+      - (pangolin_client_config_dir | regex_replace('/+$', '')) not in ['', '/etc', '/usr', '/var', '/tmp', '/root', '/home']
+      - pangolin_client_env_file is string
+      - pangolin_client_env_file == (pangolin_client_env_file | trim)
+      - pangolin_client_env_file is regex("^/[^\\s\"']+$")
+      - "'..' not in (pangolin_client_env_file.split('/'))"
+      - pangolin_client_unit_path is string
+      - pangolin_client_unit_path == (pangolin_client_unit_path | trim)
+      - pangolin_client_unit_path is regex("^/[^\\s\"']+$")
+      - "'..' not in (pangolin_client_unit_path.split('/'))"
     fail_msg: >-
       Invalid pangolin_client configuration: verify semver version, https:// download URL,
       64-hex SHA-256 checksum, https:// endpoint URL, safe service/user/group identifiers,
-      allowlisted log_level (DEBUG/INFO/WARN/ERROR/FATAL), MTU (1280-1500), restart_sec,
-      memory_max (e.g. 256M), and tasks_max >= 16.
+      safe absolute paths without '..' or top-level config_dir, allowlisted log_level
+      (DEBUG/INFO/WARN/ERROR/FATAL), MTU (1280-1500), restart_sec, memory_max (e.g. 256M),
+      and tasks_max >= 16.
   tags:
     - pangolin
     - pangolin_client
     - preflight
+    - install
     - config
+    - service
 
 - name: Validate secret Pangolin client credentials
   ansible.builtin.assert:

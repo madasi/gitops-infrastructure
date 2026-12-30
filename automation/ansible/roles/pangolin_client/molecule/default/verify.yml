@@ -4,6 +4,7 @@
   vars:
     pangolin_client_verify_site_id: "molecule-test-site-id-01"
     pangolin_client_verify_site_secret: "molecule-test-only-pangolin-site-secret-0123456789abcdef"
+    pangolin_client_verify_rotated_secret: "molecule-rotated-only-pangolin-site-secret-fedcba9876543210"
     pangolin_client_verify_short_secret: "too-short"
   tasks:
     - name: Query pangolin-site system user entry
@@ -75,15 +76,35 @@
           - pangolin_client_verify_svc_props.UnitFileState == 'enabled'
           - (pangolin_client_verify_svc_props.MainPID | int) > 0
 
-    - name: Wait for mock pangolin CLI runtime state file
+    - name: Wait for mock pangolin CLI runtime site.json file
       ansible.builtin.wait_for:
-        path: /var/lib/pangolin-site/mock-state.txt
+        path: /var/lib/pangolin-site/.config/pangolin/site.json
         state: present
         timeout: 15
 
-    - name: Read mock pangolin CLI runtime state file
+    - name: Stat runtime StateDirectory and XDG_CONFIG_HOME site.json custody paths
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - {path: /var/lib/pangolin-site, mode: '0700', isdir: true}
+        - {path: /var/lib/pangolin-site/.config/pangolin/site.json, mode: '0600', isdir: false}
+      register: pangolin_client_verify_state_paths
+
+    - name: Assert StateDirectory and runtime site.json enforce 0700/0600 non-root ownership
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'pangolin-site'
+          - item.stat.gr_name == 'pangolin-site'
+          - item.stat.mode == item.item.mode
+          - item.stat.isdir == item.item.isdir
+      loop: "{{ pangolin_client_verify_state_paths.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Read mock pangolin CLI runtime site.json file
       ansible.builtin.slurp:
-        path: /var/lib/pangolin-site/mock-state.txt
+        path: /var/lib/pangolin-site/.config/pangolin/site.json
       register: pangolin_client_verify_mock_state_raw
 
     - name: Parse mock runtime state key-value lines
@@ -153,6 +174,48 @@
           - pangolin_client_verify_site_secret not in (pangolin_client_verify_check_mode.stdout | default(''))
           - pangolin_client_verify_site_id not in (pangolin_client_verify_check_mode.stderr | default(''))
           - pangolin_client_verify_site_secret not in (pangolin_client_verify_check_mode.stderr | default(''))
+      no_log: true
+
+    - name: Execute rotated-secret --check --diff against existing config dir to verify diff redaction
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -e
+          - "pangolin_client_site_secret={{ pangolin_client_verify_rotated_secret }}"
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_client_verify_rotated_check
+      changed_when: false
+      no_log: true
+
+    - name: Assert rotated-secret --check --diff changed without rendering template diff
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_rotated_check.rc == 0
+          - pangolin_client_verify_rotated_check.stdout is regex('debian-13\s+:\s+ok=\d+\s+changed=[12]\s+unreachable=0')
+          - >-
+            pangolin_client_verify_rotated_check.stdout is
+            regex('TASK \[pangolin_client : Render root-only EnvironmentFile for Pangolin site connector\] \*+\s+changed: \[debian-13\]')
+          - "'SITE_SECRET=' not in (pangolin_client_verify_rotated_check.stdout | default(''))"
+          - "'--- before' not in (pangolin_client_verify_rotated_check.stdout | default(''))"
+
+    - name: Assert rotated-secret --check --diff leaked neither original nor rotated secret
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_rotated_check.stdout | default(''))
+          - pangolin_client_verify_rotated_secret not in (pangolin_client_verify_rotated_check.stdout | default(''))
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_rotated_check.stderr | default(''))
+          - pangolin_client_verify_rotated_secret not in (pangolin_client_verify_rotated_check.stderr | default(''))
       no_log: true
 
     - name: Execute fresh-host --check --diff against nonexistent paths
@@ -225,6 +288,12 @@
         - name: mtu_above_max
           extra_vars:
             pangolin_client_mtu: 1600
+        - name: optional_leading_dash_env_file
+          extra_vars:
+            pangolin_client_env_file: "-/etc/pangolin-site/pangolin-site.env"
+        - name: top_level_config_dir
+          extra_vars:
+            pangolin_client_config_dir: "/etc"
       loop_control:
         label: "{{ item.name }}"
       delegate_to: localhost

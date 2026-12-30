@@ -75,7 +75,9 @@
             rm -f /etc/molecule-should-fail
           fi
           cap_eff=$(awk '/^CapEff:/ {print $2}' /proc/self/status)
-          tmp_state="/var/lib/pangolin-site/mock-state.txt.tmp"
+          state_dir="${XDG_CONFIG_HOME}/pangolin"
+          mkdir -p "$state_dir"
+          tmp_state="${state_dir}/site.json.tmp"
           {
             printf 'uid=%s\n' "$(id -u)"
             printf 'gid=%s\n' "$(id -g)"
@@ -90,7 +92,7 @@
             printf 'cap_eff=%s\n' "$cap_eff"
             printf 'etc_writable=%s\n' "$etc_writable"
           } > "$tmp_state"
-          mv "$tmp_state" /var/lib/pangolin-site/mock-state.txt
+          mv "$tmp_state" "${state_dir}/site.json"
           exec sleep 3600
 
     - name: Deploy lightweight HTTPS mock release server on 127.0.0.1:18443
@@ -110,6 +112,18 @@
           class Handler(BaseHTTPRequestHandler):
               def log_message(self, format, *args):
                   return
+
+              def do_HEAD(self):
+                  if self.path != SERVE_PATH:
+                      self.send_response(404)
+                      self.end_headers()
+                      return
+                  with open(BINARY_PATH, "rb") as fh:
+                      length = len(fh.read())
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/octet-stream")
+                  self.send_header("Content-Length", str(length))
+                  self.end_headers()
 
               def do_GET(self):
                   if self.path != SERVE_PATH:
