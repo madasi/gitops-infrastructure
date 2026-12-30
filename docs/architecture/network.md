@@ -19,7 +19,7 @@ Core infrastructure nodes are assigned static IP addresses in `192.168.1.0/26` (
 | `pve-dell01` | Proxmox Host (Control Plane Host) | Bare Metal (PVE 9.x) | `192.168.1.40` | Active |
 | `pve-acer` | Proxmox Host (Heavy Compute Host) | Bare Metal (PVE 9.x) | `192.168.1.41` | Planned |
 | `pve-dell02` | Proxmox Host (Secondary Worker Host) | Bare Metal (PVE 9.x) | `192.168.1.42` | Planned |
-| `pangolin-client` | Reverse Tunnel Connector (Newt) | LXC on `pve-acer` | `192.168.1.46` | Planned |
+| `pangolin-client` | Reverse Tunnel Connector (Pangolin CLI) | LXC on `pve-dell01` (temporary until `pve-acer` is online) | `192.168.1.46` | In progress (LXC provisioned; connector pending) |
 | `k8s-cp01` | Kubernetes Control Plane (Dedicated) | Rocky Linux 10 VM (`pve-dell01`) | `192.168.1.50` | Planned |
 | `k8s-node01` | Kubernetes Worker 01 | Rocky Linux 10 VM (`pve-acer`) | `192.168.1.51` | Planned |
 | `k8s-node02` | Kubernetes Worker 02 | Rocky Linux 10 VM (`pve-dell02`) | `192.168.1.52` | Planned |
