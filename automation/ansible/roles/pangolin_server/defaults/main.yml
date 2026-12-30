@@ -43,10 +43,13 @@ pangolin_server_traefik_allow_encoded_slash: false
 pangolin_server_traefik_allow_encoded_question_mark: false
 pangolin_server_traefik_alias_headers_strategy: "reject"
 pangolin_server_traefik_tls_min_version: "VersionTLS13"
+# PQ-preferred TLS 1.3 with classical TLS 1.3 fallback for mobile apps (OkHttp/BoringSSL) lacking ML-KEM yet
 pangolin_server_traefik_tls_curve_preferences:
   - X25519MLKEM768
   - SecP256r1MLKEM768
   - SecP384r1MLKEM1024
+  - X25519
+  - CurveP256
 pangolin_server_traefik_insecure_skip_verify: false
 pangolin_server_traefik_ping_address: "127.0.0.1:8082"
 pangolin_server_traefik_hsts_seconds: 31536000
