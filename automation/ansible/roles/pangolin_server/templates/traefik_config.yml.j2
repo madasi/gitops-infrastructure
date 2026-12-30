@@ -3,6 +3,9 @@ global:
   checkNewVersion: false
   sendAnonymousUsage: {{ pangolin_server_traefik_send_anonymous_usage | bool | lower }}
 
+core:
+  strictTLSOptions: true
+
 api:
   insecure: false
   dashboard: false
@@ -42,6 +45,7 @@ entryPoints:
       respondingTimeouts:
         readTimeout: {{ pangolin_server_traefik_read_timeout | to_json }}
     http:
+      aliasHeadersStrategy: {{ pangolin_server_traefik_alias_headers_strategy | to_json }}
       encodedCharacters:
         allowEncodedSlash: {{ pangolin_server_traefik_allow_encoded_slash | bool | lower }}
         allowEncodedQuestionMark: {{ pangolin_server_traefik_allow_encoded_question_mark | bool | lower }}
@@ -51,6 +55,7 @@ entryPoints:
       respondingTimeouts:
         readTimeout: {{ pangolin_server_traefik_read_timeout | to_json }}
     http:
+      aliasHeadersStrategy: {{ pangolin_server_traefik_alias_headers_strategy | to_json }}
       tls:
         certResolver: "letsencrypt"
       encodedCharacters:
@@ -58,6 +63,8 @@ entryPoints:
         allowEncodedQuestionMark: {{ pangolin_server_traefik_allow_encoded_question_mark | bool | lower }}
   traefik-internal:
     address: {{ pangolin_server_traefik_ping_address | to_json }}
+    http:
+      aliasHeadersStrategy: {{ pangolin_server_traefik_alias_headers_strategy | to_json }}
 
 serversTransport:
   insecureSkipVerify: {{ pangolin_server_traefik_insecure_skip_verify | bool | lower }}
