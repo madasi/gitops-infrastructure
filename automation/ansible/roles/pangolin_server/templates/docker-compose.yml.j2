@@ -22,6 +22,9 @@ services:
         max-file: {{ pangolin_server_log_max_file | string | to_json }}
     volumes:
       - "./config/pangolin:/app/config{{ rw_suffix }}"
+{% if pangolin_server_geoip_enabled | bool %}
+      - "./config/geoip:/geoip{{ ro_suffix }}"
+{% endif %}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/"]
       interval: "10s"

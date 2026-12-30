@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Managed by Ansible (roles/pangolin_server).
+set -euo pipefail
+umask 077
+
+INSTALL_DIR={{ pangolin_server_install_dir | quote }}
+GEOIP_DIR="${INSTALL_DIR}/config/geoip"
+NETRC_FILE="${INSTALL_DIR}/config/geoip-updater/netrc"
+BASE_URL={{ pangolin_server_geoip_download_base_url | quote }}
+EDITIONS=({% for edition in pangolin_server_geoip_editions %}{{ edition | quote }}{% if not loop.last %} {% endif %}{% endfor %})
+
+reload_stack=true
+if [ "${1:-}" = "--no-reload" ]; then
+  reload_stack=false
+elif [ "${1:-}" != "" ]; then
+  echo "Usage: $0 [--no-reload]" >&2
+  exit 2
+fi
+
+if [ ! -f "${NETRC_FILE}" ]; then
+  echo "Missing MaxMind netrc file: ${NETRC_FILE}" >&2
+  exit 1
+fi
+
+install -d -m 0755 -o root -g root "${GEOIP_DIR}"
+
+work_dir="$(mktemp -d)"
+trap 'rm -rf "${work_dir}"' EXIT
+
+declare -a pending_editions=()
+declare -A pending_shas=()
+
+for edition in "${EDITIONS[@]}"; do
+  sha_url="${BASE_URL}/${edition}/download?suffix=tar.gz.sha256"
+  tar_url="${BASE_URL}/${edition}/download?suffix=tar.gz"
+  sha_file="${work_dir}/${edition}.tar.gz.sha256"
+  tar_file="${work_dir}/${edition}.tar.gz"
+  stored_sha_file="${GEOIP_DIR}/.${edition}.tar.gz.sha256"
+  dest_mmdb="${GEOIP_DIR}/${edition}.mmdb"
+
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --netrc-file "${NETRC_FILE}" "${sha_url}" -o "${sha_file}"
+  expected_sha="$(awk '{print $1}' "${sha_file}" | tr '[:upper:]' '[:lower:]')"
+  if ! [[ "${expected_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Invalid SHA-256 digest returned for ${edition}" >&2
+    exit 1
+  fi
+
+  if [ -s "${dest_mmdb}" ] && [ -f "${stored_sha_file}" ]; then
+    current_sha="$(tr -d '[:space:]' < "${stored_sha_file}" | tr '[:upper:]' '[:lower:]')"
+    if [ "${current_sha}" = "${expected_sha}" ]; then
+      echo "GeoIP ${edition} already up to date (${expected_sha:0:12})"
+      continue
+    fi
+  fi
+
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 180 --netrc-file "${NETRC_FILE}" "${tar_url}" -o "${tar_file}"
+  printf '%s  %s\n' "${expected_sha}" "${tar_file}" | sha256sum -c - >/dev/null
+
+  mapfile -t matches < <(tar --no-wildcards -tzf "${tar_file}" | grep -E "^[A-Za-z0-9._][A-Za-z0-9._-]*/${edition}\\.mmdb$" || true)
+  if [ "{{ '${#matches[@]}' }}" -ne 1 ]; then
+    echo "Expected exactly 1 ${edition}.mmdb member in tarball, found {{ '${#matches[@]}' }}" >&2
+    exit 1
+  fi
+
+  member="${matches[0]}"
+  case "${member}" in
+    /*|./*|../*|*/../*|..|-*)
+      echo "Refusing unsafe archive member path for ${edition}" >&2
+      exit 1
+      ;;
+  esac
+
+  extracted="${work_dir}/${edition}.mmdb"
+  tar --no-wildcards -xzf "${tar_file}" -O -- "${member}" > "${extracted}"
+  if [ ! -s "${extracted}" ]; then
+    echo "Extracted ${edition}.mmdb is empty" >&2
+    exit 1
+  fi
+
+  pending_editions+=("${edition}")
+  pending_shas["${edition}"]="${expected_sha}"
+done
+
+if [ "{{ '${#pending_editions[@]}' }}" -gt 0 ]; then
+  for edition in "${pending_editions[@]}"; do
+    extracted="${work_dir}/${edition}.mmdb"
+    dest_mmdb="${GEOIP_DIR}/${edition}.mmdb"
+    tmp_dest="${GEOIP_DIR}/.${edition}.mmdb.tmp"
+    install -m 0644 -o root -g root "${extracted}" "${tmp_dest}"
+    mv -f "${tmp_dest}" "${dest_mmdb}"
+  done
+
+  if [ "${reload_stack}" = true ] && [ -f "${INSTALL_DIR}/docker-compose.yml" ]; then
+    docker compose -f "${INSTALL_DIR}/docker-compose.yml" up -d --force-recreate --no-deps pangolin
+  fi
+
+  for edition in "${pending_editions[@]}"; do
+    expected_sha="${pending_shas[${edition}]}"
+    stored_sha_file="${GEOIP_DIR}/.${edition}.tar.gz.sha256"
+    printf '%s\n' "${expected_sha}" > "${stored_sha_file}.tmp"
+    chmod 0644 "${stored_sha_file}.tmp"
+    mv -f "${stored_sha_file}.tmp" "${stored_sha_file}"
+    echo "Updated GeoIP ${edition} (${expected_sha:0:12})"
+  done
+fi

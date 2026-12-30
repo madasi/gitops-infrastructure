@@ -140,6 +140,60 @@
     - preflight
     - config
 
+- name: Validate non-secret MaxMind GeoIP configuration inputs
+  ansible.builtin.assert:
+    that:
+      - pangolin_server_geoip_editions is sequence
+      - pangolin_server_geoip_editions is not string
+      - (pangolin_server_geoip_editions | length) >= 1
+      - "'GeoLite2-Country' in pangolin_server_geoip_editions"
+      - (pangolin_server_geoip_editions | difference(['GeoLite2-Country', 'GeoLite2-ASN']) | length) == 0
+      - pangolin_server_geoip_download_base_url is string
+      - pangolin_server_geoip_download_base_url == (pangolin_server_geoip_download_base_url | trim)
+      - "'\n' not in pangolin_server_geoip_download_base_url"
+      - pangolin_server_geoip_download_base_url is regex("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^\\s\"']*)?$")
+      - not pangolin_server_geoip_download_base_url.endswith('/')
+      - pangolin_server_geoip_on_calendar is string
+      - pangolin_server_geoip_on_calendar == (pangolin_server_geoip_on_calendar | trim)
+      - (pangolin_server_geoip_on_calendar | length) >= 1
+      - "'\n' not in pangolin_server_geoip_on_calendar"
+      - pangolin_server_geoip_randomized_delay_sec is string
+      - pangolin_server_geoip_randomized_delay_sec == (pangolin_server_geoip_randomized_delay_sec | trim)
+      - (pangolin_server_geoip_randomized_delay_sec | length) >= 1
+      - "'\n' not in pangolin_server_geoip_randomized_delay_sec"
+    fail_msg: >-
+      Invalid pangolin_server GeoIP configuration: editions must include GeoLite2-Country and contain only
+      allowlisted editions (GeoLite2-Country, GeoLite2-ASN), download_base_url must be an untrimmed https:// URL
+      without a trailing slash, and timer schedule fields must be non-empty single-line strings.
+  when: pangolin_server_geoip_enabled | bool
+  tags:
+    - pangolin
+    - preflight
+    - config
+    - geoip
+
+- name: Validate secret MaxMind GeoIP credentials
+  ansible.builtin.assert:
+    that:
+      - pangolin_server_geoip_account_id is string
+      - pangolin_server_geoip_account_id == (pangolin_server_geoip_account_id | trim)
+      - (pangolin_server_geoip_account_id | length) >= 1
+      - pangolin_server_geoip_account_id is regex('^[A-Za-z0-9._-]+$')
+      - pangolin_server_geoip_license_key is string
+      - pangolin_server_geoip_license_key == (pangolin_server_geoip_license_key | trim)
+      - (pangolin_server_geoip_license_key | length) >= 12
+      - pangolin_server_geoip_license_key is regex("^[^\\s\"']+$")
+    fail_msg: >-
+      pangolin_server_geoip_account_id must be a safe non-empty identifier and pangolin_server_geoip_license_key
+      must be at least 12 characters without whitespace or quotes (supply both via SOPS-encrypted inventory variables).
+  no_log: true
+  when: pangolin_server_geoip_enabled | bool
+  tags:
+    - pangolin
+    - preflight
+    - config
+    - geoip
+
 - name: Ensure /etc/modules-load.d directory exists
   ansible.builtin.file:
     path: /etc/modules-load.d
@@ -191,6 +245,7 @@
     - pangolin
     - config
     - deploy
+    - geoip
 
 - name: Ensure Pangolin directory layout exists with restrictive permissions
   ansible.builtin.file:
@@ -383,6 +438,163 @@
         - pangolin_server_db_stat.stat.exists | default(false)
         - pangolin_server_config_stat.stat.exists | default(false)
 
+- name: Configure optional MaxMind GeoIP host updater and weekly systemd timer
+  when: pangolin_server_geoip_enabled | bool
+  tags:
+    - pangolin
+    - config
+    - geoip
+  block:
+    - name: Check preexisting GeoIP updater directory and systemd timer
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ pangolin_server_install_dir }}/config/geoip-updater"
+        - /etc/systemd/system/pangolin-geoip-update.timer
+      register: pangolin_server_geoip_preexisting
+      check_mode: false
+
+    - name: Ensure GeoIP database and host-only updater credential directories exist
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - path: "{{ pangolin_server_install_dir }}/config/geoip"
+          mode: '0755'
+        - path: "{{ pangolin_server_install_dir }}/config/geoip-updater"
+          mode: '0700'
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Check whether enabled GeoIP database files already exist
+      ansible.builtin.stat:
+        path: "{{ pangolin_server_install_dir }}/config/geoip/{{ item }}.mmdb"
+      loop: "{{ pangolin_server_geoip_editions }}"
+      register: pangolin_server_geoip_mmdb_stats
+      check_mode: false
+
+    - name: Determine whether any enabled GeoIP database is missing
+      ansible.builtin.set_fact:
+        pangolin_server_geoip_missing_db: >-
+          {{
+            (
+              pangolin_server_geoip_mmdb_stats.results
+              | default([])
+              | rejectattr('stat.exists')
+              | list
+              | length
+            ) > 0
+          }}
+
+    - name: Render host-only MaxMind netrc credentials file
+      ansible.builtin.template:
+        src: geoip-netrc.j2
+        dest: "{{ pangolin_server_install_dir }}/config/geoip-updater/netrc"
+        owner: root
+        group: root
+        mode: '0600'
+      register: pangolin_server_geoip_netrc
+      no_log: true
+      when: (not ansible_check_mode) or (pangolin_server_geoip_preexisting.results[0].stat.exists | default(false))
+
+    - name: Render checksum-verified GeoIP updater script
+      ansible.builtin.template:
+        src: pangolin-geoip-update.sh.j2
+        dest: /usr/local/libexec/pangolin-geoip-update.sh
+        owner: root
+        group: root
+        mode: '0750'
+
+    - name: Render GeoIP updater systemd service unit
+      ansible.builtin.template:
+        src: pangolin-geoip-update.service.j2
+        dest: /etc/systemd/system/pangolin-geoip-update.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Render GeoIP updater weekly systemd timer
+      ansible.builtin.template:
+        src: pangolin-geoip-update.timer.j2
+        dest: /etc/systemd/system/pangolin-geoip-update.timer
+        owner: root
+        group: root
+        mode: '0644'
+      register: pangolin_server_geoip_timer_unit
+
+    - name: Run GeoIP database download or validate rotated MaxMind credentials
+      ansible.builtin.command:
+        argv:
+          - /usr/local/libexec/pangolin-geoip-update.sh
+          - --no-reload
+      register: pangolin_server_geoip_update
+      changed_when: "'Updated GeoIP ' in (pangolin_server_geoip_update.stdout | default(''))"
+      notify: Recreate pangolin service
+      when:
+        - pangolin_server_geoip_run_initial_update | bool
+        - (pangolin_server_geoip_missing_db | bool) or (pangolin_server_geoip_netrc.changed | default(false))
+        - not ansible_check_mode
+
+    - name: Enable and start weekly Pangolin GeoIP updater timer
+      ansible.builtin.systemd_service:
+        name: pangolin-geoip-update.timer
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if (pangolin_server_geoip_timer_unit.changed | default(false)) else 'started' }}"
+      when:
+        - pangolin_server_geoip_manage_timer | bool
+        - (not ansible_check_mode) or (pangolin_server_geoip_preexisting.results[1].stat.exists | default(false))
+
+- name: Remove MaxMind GeoIP updater timer, script, and credentials when disabled
+  when: not (pangolin_server_geoip_enabled | bool)
+  tags:
+    - pangolin
+    - config
+    - geoip
+  block:
+    - name: Check whether GeoIP updater systemd units exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/pangolin-geoip-update.timer
+        - /etc/systemd/system/pangolin-geoip-update.service
+      register: pangolin_server_geoip_unit_stats
+      check_mode: false
+
+    - name: Stop and disable weekly Pangolin GeoIP updater timer
+      ansible.builtin.systemd_service:
+        name: pangolin-geoip-update.timer
+        enabled: false
+        state: stopped
+      when:
+        - pangolin_server_geoip_manage_timer | bool
+        - pangolin_server_geoip_unit_stats.results[0].stat.exists | default(false)
+
+    - name: Remove GeoIP updater credentials, script, and systemd units
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ pangolin_server_install_dir }}/config/geoip-updater/netrc"
+        - "{{ pangolin_server_install_dir }}/config/geoip-updater"
+        - /usr/local/libexec/pangolin-geoip-update.sh
+        - /etc/systemd/system/pangolin-geoip-update.timer
+        - /etc/systemd/system/pangolin-geoip-update.service
+      register: pangolin_server_geoip_cleanup_files
+
+    - name: Reload systemd after removing GeoIP updater units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when:
+        - pangolin_server_geoip_manage_timer | bool
+        - not ansible_check_mode
+        - >-
+          (pangolin_server_geoip_cleanup_files.results[3].changed | default(false))
+          or (pangolin_server_geoip_cleanup_files.results[4].changed | default(false))
+
 - name: Render Pangolin config.yml with restrictive permissions
   ansible.builtin.template:
     src: config.yml.j2
@@ -439,9 +651,31 @@
     state: present
     pull: "{{ pangolin_server_compose_pull }}"
     remove_orphans: true
+  register: pangolin_server_compose_up
   when:
     - pangolin_server_manage_stack | bool
     - (not ansible_check_mode) or (pangolin_server_compose_preexisting.stat.exists | default(false))
+  tags:
+    - pangolin
+    - deploy
+
+- name: Record whether Compose convergence already recreated pangolin container
+  ansible.builtin.set_fact:
+    pangolin_server_compose_recreated_pangolin: >-
+      {{
+        (
+          pangolin_server_compose_up.actions | default([])
+          | selectattr('what', 'defined')
+          | selectattr('what', 'equalto', 'container')
+          | selectattr('id', 'defined')
+          | selectattr('id', 'equalto', 'pangolin')
+          | selectattr('status', 'defined')
+          | selectattr('status', 'in', ['Recreated', 'Created'])
+          | list
+          | length
+        ) > 0
+      }}
+  when: pangolin_server_manage_stack | bool
   tags:
     - pangolin
     - deploy

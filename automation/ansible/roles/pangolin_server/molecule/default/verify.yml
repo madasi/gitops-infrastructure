@@ -5,6 +5,10 @@
     pangolin_server_verify_secret: molecule-test-only-pangolin-server-secret-0123456789abcdef012345
     pangolin_server_verify_alt_secret: different-test-only-pangolin-server-secret-9876543210fedcba9876
     pangolin_server_verify_acme_email: molecule-test@example.invalid
+    pangolin_server_verify_maxmind_acct: molecule-maxmind-acct
+    pangolin_server_verify_maxmind_key: molecule-test-maxmind-license-key-012345
+    pangolin_server_verify_alt_maxmind_key: different-molecule-maxmind-license-key-9999
+    pangolin_server_verify_mock_mmdb_bytes: MOLECULE_MOCK_MMDB_GEOLITE2_COUNTRY_DATA_0123456789
   tasks:
     - name: Read /etc/modules-load.d/wireguard.conf
       ansible.builtin.slurp:
@@ -128,6 +132,8 @@
           - pangolin_server_compose_doc.services.gerbil.logging.driver == 'json-file'
           - pangolin_server_compose_doc.services.traefik.logging.driver == 'json-file'
           - "'./config/pangolin:/app/config:Z' in pangolin_server_compose_doc.services.pangolin.volumes"
+          - "'./config/geoip:/geoip:ro,Z' in pangolin_server_compose_doc.services.pangolin.volumes"
+          - "'geoip-updater' not in (pangolin_server_compose_doc | string)"
           - "'./config/gerbil:/var/config:Z' in pangolin_server_compose_doc.services.gerbil.volumes"
           - "'./config/traefik:/etc/traefik:ro,Z' in pangolin_server_compose_doc.services.traefik.volumes"
           - "'./config/traefik-plugins:/plugins-local:ro,Z' in pangolin_server_compose_doc.services.traefik.volumes"
@@ -155,6 +161,87 @@
           - pangolin_server_config_doc.flags.disable_enterprise_features is sameas true
           - pangolin_server_config_doc.domains.domain1.base_domain == 'example.invalid'
           - pangolin_server_config_doc.app.dashboard_url == 'https://pangolin.example.invalid'
+          - pangolin_server_config_doc.server.maxmind_db_path == '/geoip/GeoLite2-Country.mmdb'
+          - "'maxmind_asn_path' not in pangolin_server_config_doc.server"
+
+    - name: Stat GeoIP database, host-only updater netrc, and script files
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - {path: /opt/pangolin/config/geoip, mode: '0755', isdir: true}
+        - {path: /opt/pangolin/config/geoip-updater, mode: '0700', isdir: true}
+        - {path: /opt/pangolin/config/geoip-updater/netrc, mode: '0600', isdir: false}
+        - {path: /opt/pangolin/config/geoip/GeoLite2-Country.mmdb, mode: '0644', isdir: false}
+        - {path: /opt/pangolin/config/geoip/.GeoLite2-Country.tar.gz.sha256, mode: '0644', isdir: false}
+        - {path: /usr/local/libexec/pangolin-geoip-update.sh, mode: '0750', isdir: false}
+      register: pangolin_server_verify_geoip_paths
+
+    - name: Assert GeoIP database and host-only updater artifacts have expected permissions and size
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+          - item.stat.mode == item.item.mode
+          - item.stat.isdir == item.item.isdir
+          - item.item.isdir or (item.stat.size > 0)
+      loop: "{{ pangolin_server_verify_geoip_paths.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Validate GeoIP updater systemd service and timer units with systemd-analyze verify
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - /etc/systemd/system/pangolin-geoip-update.service
+          - /etc/systemd/system/pangolin-geoip-update.timer
+      changed_when: false
+
+    - name: Inspect pangolin-geoip-update.timer state
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - pangolin-geoip-update.timer
+          - --property=ActiveState,UnitFileState
+      register: pangolin_server_verify_geoip_timer
+      changed_when: false
+
+    - name: Assert weekly GeoIP updater timer is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in pangolin_server_verify_geoip_timer.stdout_lines"
+          - "'UnitFileState=enabled' in pangolin_server_verify_geoip_timer.stdout_lines"
+
+    - name: Re-run GeoIP updater script to confirm SHA-256 already-up-to-date skip
+      ansible.builtin.command:
+        argv:
+          - /usr/local/libexec/pangolin-geoip-update.sh
+          - --no-reload
+      register: pangolin_server_verify_geoip_rerun
+      changed_when: false
+
+    - name: Slurp extracted GeoLite2-Country.mmdb payload and updater service unit
+      ansible.builtin.slurp:
+        path: "{{ item }}"
+      loop:
+        - /opt/pangolin/config/geoip/GeoLite2-Country.mmdb
+        - /opt/pangolin/config/geoip/.GeoLite2-Country.tar.gz.sha256
+        - /etc/systemd/system/pangolin-geoip-update.service
+      register: pangolin_server_verify_geoip_contents
+
+    - name: Assert extracted MMDB bytes and systemd service hardening directives
+      ansible.builtin.assert:
+        that:
+          - (pangolin_server_verify_geoip_contents.results[0].content | b64decode) == pangolin_server_verify_mock_mmdb_bytes
+          - "'After=network-online.target docker.service' in (pangolin_server_verify_geoip_contents.results[2].content | b64decode)"
+          - "'PrivateTmp=true' in (pangolin_server_verify_geoip_contents.results[2].content | b64decode)"
+
+    - name: Assert GeoIP updater skipped redundant download when SHA-256 matched
+      ansible.builtin.assert:
+        that:
+          - "'already up to date' in pangolin_server_verify_geoip_rerun.stdout"
 
     - name: Assert Traefik static config enforces hardened defaults, localPlugins Badger, loopback ping, and stdout logs
       ansible.builtin.assert:
@@ -225,6 +312,10 @@
           - pangolin_server_verify_secret not in (pangolin_server_verify_check_mode.stderr | default(''))
           - pangolin_server_verify_acme_email not in (pangolin_server_verify_check_mode.stdout | default(''))
           - pangolin_server_verify_acme_email not in (pangolin_server_verify_check_mode.stderr | default(''))
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_check_mode.stdout | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_check_mode.stdout | default(''))
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_check_mode.stderr | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_check_mode.stderr | default(''))
 
     - name: Execute fresh-host --check --diff against an absent install directory with manage_stack enabled
       ansible.builtin.command:
@@ -258,6 +349,10 @@
           - pangolin_server_verify_secret not in (pangolin_server_verify_fresh_check.stderr | default(''))
           - pangolin_server_verify_acme_email not in (pangolin_server_verify_fresh_check.stdout | default(''))
           - pangolin_server_verify_acme_email not in (pangolin_server_verify_fresh_check.stderr | default(''))
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_fresh_check.stdout | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_fresh_check.stdout | default(''))
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_fresh_check.stderr | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_fresh_check.stderr | default(''))
 
     - name: Prepare isolated directory to test fail-closed server.secret overwrite guard
       ansible.builtin.file:
@@ -425,3 +520,450 @@
       ansible.builtin.file:
         path: /tmp/molecule-secret-guard
         state: absent
+
+    - name: Verify converge fails closed on empty MaxMind license key without leaking credentials
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - -e
+          - pangolin_server_geoip_license_key=""
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_server_verify_bad_geoip_key
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert empty MaxMind license key failed closed without leaking account ID or key
+      ansible.builtin.assert:
+        that:
+          - pangolin_server_verify_bad_geoip_key.rc != 0
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_bad_geoip_key.stdout | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_bad_geoip_key.stdout | default(''))
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_bad_geoip_key.stderr | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_bad_geoip_key.stderr | default(''))
+      no_log: true
+
+    - name: Verify converge fails closed on disallowed GeoLite2-City edition
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - -e
+          - '{"pangolin_server_geoip_editions": ["GeoLite2-Country", "GeoLite2-City"]}'
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_server_verify_bad_geoip_edition
+      changed_when: false
+      failed_when: false
+
+    - name: Assert disallowed GeoLite2-City edition was rejected
+      ansible.builtin.assert:
+        that:
+          - pangolin_server_verify_bad_geoip_edition.rc != 0
+
+    - name: Exercise negative-path GeoIP updater protections and deferred SHA-256 commit
+      block:
+        - name: Record original stored GeoLite2-Country SHA-256 marker
+          ansible.builtin.slurp:
+            path: /opt/pangolin/config/geoip/.GeoLite2-Country.tar.gz.sha256
+          register: pangolin_server_verify_orig_sha_marker
+
+        - name: Create temporary backup directory for mock MaxMind artifacts
+          ansible.builtin.file:
+            path: /tmp/molecule-geoip-bak
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+
+        - name: Back up original mock MaxMind archive and SHA-256 digest
+          ansible.builtin.copy:
+            src: "{{ item.src }}"
+            dest: "{{ item.dest }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: '0644'
+          loop:
+            - {src: /usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz, dest: /tmp/molecule-geoip-bak/GeoLite2-Country.tar.gz}
+            - {src: /usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz.sha256, dest: /tmp/molecule-geoip-bak/GeoLite2-Country.tar.gz.sha256}
+
+        - name: Write corrupted SHA-256 digest to mock MaxMind server
+          ansible.builtin.copy:
+            dest: /usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz.sha256
+            content: "0000000000000000000000000000000000000000000000000000000000000000  GeoLite2-Country.tar.gz\n"
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run GeoIP updater against corrupted SHA-256 digest
+          ansible.builtin.command:
+            argv:
+              - /usr/local/libexec/pangolin-geoip-update.sh
+              - --no-reload
+          register: pangolin_server_verify_bad_sha_run
+          changed_when: false
+          failed_when: false
+
+        - name: Slurp MMDB and SHA-256 marker after corrupted SHA-256 attempt
+          ansible.builtin.slurp:
+            path: "{{ item }}"
+          loop:
+            - /opt/pangolin/config/geoip/GeoLite2-Country.mmdb
+            - /opt/pangolin/config/geoip/.GeoLite2-Country.tar.gz.sha256
+          register: pangolin_server_verify_after_bad_sha
+
+        - name: Assert corrupted SHA-256 failed without altering existing MMDB or marker
+          ansible.builtin.assert:
+            that:
+              - pangolin_server_verify_bad_sha_run.rc != 0
+              - (pangolin_server_verify_after_bad_sha.results[0].content | b64decode) == pangolin_server_verify_mock_mmdb_bytes
+              - pangolin_server_verify_after_bad_sha.results[1].content == pangolin_server_verify_orig_sha_marker.content
+
+        - name: Ensure tar-injection sentinel directory is absent before option-injection test
+          ansible.builtin.file:
+            path: /tmp/tar-injected
+            state: absent
+
+        - name: Build mock tarball with tar option-injection member name and matching SHA-256
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import hashlib, io, tarfile
+                payload = b"EVIL_OVERWRITE"
+                tar_path = "/usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz"
+                with tarfile.open(tar_path, "w:gz") as tf:
+                    info = tarfile.TarInfo(name="--index-file=/tmp/tar-injected/GeoLite2-Country.mmdb")
+                    info.size = len(payload)
+                    info.mode = 0o644
+                    tf.addfile(info, io.BytesIO(payload))
+                with open(tar_path, "rb") as fh:
+                    digest = hashlib.sha256(fh.read()).hexdigest()
+                with open(tar_path + ".sha256", "w") as out:
+                    out.write(f"{digest}  GeoLite2-Country.tar.gz\n")
+          changed_when: true
+
+        - name: Run GeoIP updater against option-injection tarball
+          ansible.builtin.command:
+            argv:
+              - /usr/local/libexec/pangolin-geoip-update.sh
+              - --no-reload
+          register: pangolin_server_verify_optinj_run
+          changed_when: false
+          failed_when: false
+
+        - name: Check tar-injection sentinel path and read MMDB after option-injection attempt
+          ansible.builtin.stat:
+            path: /tmp/tar-injected
+          register: pangolin_server_verify_optinj_stat
+
+        - name: Slurp MMDB after option-injection attempt
+          ansible.builtin.slurp:
+            path: /opt/pangolin/config/geoip/GeoLite2-Country.mmdb
+          register: pangolin_server_verify_after_optinj
+
+        - name: Assert option-injection tarball was rejected without side effects
+          ansible.builtin.assert:
+            that:
+              - pangolin_server_verify_optinj_run.rc != 0
+              - not pangolin_server_verify_optinj_stat.stat.exists
+              - (pangolin_server_verify_after_optinj.content | b64decode) == pangolin_server_verify_mock_mmdb_bytes
+
+        - name: Build mock tarball with duplicate GeoLite2-Country.mmdb members and matching SHA-256
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import hashlib, io, tarfile
+                payload = b"DUPLICATE_MMDB"
+                tar_path = "/usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz"
+                with tarfile.open(tar_path, "w:gz") as tf:
+                    for prefix in ("GeoLite2-Country_a", "GeoLite2-Country_b"):
+                        info = tarfile.TarInfo(name=f"{prefix}/GeoLite2-Country.mmdb")
+                        info.size = len(payload)
+                        info.mode = 0o644
+                        tf.addfile(info, io.BytesIO(payload))
+                with open(tar_path, "rb") as fh:
+                    digest = hashlib.sha256(fh.read()).hexdigest()
+                with open(tar_path + ".sha256", "w") as out:
+                    out.write(f"{digest}  GeoLite2-Country.tar.gz\n")
+          changed_when: true
+
+        - name: Run GeoIP updater against multi-member tarball
+          ansible.builtin.command:
+            argv:
+              - /usr/local/libexec/pangolin-geoip-update.sh
+              - --no-reload
+          register: pangolin_server_verify_multimember_run
+          changed_when: false
+          failed_when: false
+
+        - name: Slurp MMDB after multi-member tarball attempt
+          ansible.builtin.slurp:
+            path: /opt/pangolin/config/geoip/GeoLite2-Country.mmdb
+          register: pangolin_server_verify_after_multimember
+
+        - name: Assert multi-member tarball was rejected without altering existing MMDB
+          ansible.builtin.assert:
+            that:
+              - pangolin_server_verify_multimember_run.rc != 0
+              - (pangolin_server_verify_after_multimember.content | b64decode) == pangolin_server_verify_mock_mmdb_bytes
+
+        - name: Restore valid mock MaxMind archive and SHA-256 digest for recreate-failure test
+          ansible.builtin.copy:
+            src: "{{ item.src }}"
+            dest: "{{ item.dest }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: '0644'
+          loop:
+            - {src: /tmp/molecule-geoip-bak/GeoLite2-Country.tar.gz, dest: /usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz}
+            - {src: /tmp/molecule-geoip-bak/GeoLite2-Country.tar.gz.sha256, dest: /usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz.sha256}
+
+        - name: Remove stored SHA-256 marker to force update and Compose recreate failure
+          ansible.builtin.file:
+            path: /opt/pangolin/config/geoip/.GeoLite2-Country.tar.gz.sha256
+            state: absent
+
+        - name: Run GeoIP updater without --no-reload so Docker Compose recreate fails
+          ansible.builtin.command:
+            argv:
+              - /usr/local/libexec/pangolin-geoip-update.sh
+          register: pangolin_server_verify_reload_fail
+          changed_when: false
+          failed_when: false
+
+        - name: Check stored SHA-256 marker after failed Compose recreate
+          ansible.builtin.stat:
+            path: /opt/pangolin/config/geoip/.GeoLite2-Country.tar.gz.sha256
+          register: pangolin_server_verify_deferred_marker
+
+        - name: Assert SHA-256 marker commit was deferred after failed Compose recreate
+          ansible.builtin.assert:
+            that:
+              - pangolin_server_verify_reload_fail.rc != 0
+              - not pangolin_server_verify_deferred_marker.stat.exists
+      always:
+        - name: Restore original mock MaxMind archive and SHA-256 digest
+          ansible.builtin.copy:
+            src: "{{ item.src }}"
+            dest: "{{ item.dest }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: '0644'
+          loop:
+            - {src: /tmp/molecule-geoip-bak/GeoLite2-Country.tar.gz, dest: /usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz}
+            - {src: /tmp/molecule-geoip-bak/GeoLite2-Country.tar.gz.sha256, dest: /usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz.sha256}
+
+        - name: Re-run GeoIP updater with --no-reload to restore valid SHA-256 marker
+          ansible.builtin.command:
+            argv:
+              - /usr/local/libexec/pangolin-geoip-update.sh
+              - --no-reload
+          changed_when: false
+
+        - name: Clean up temporary mock backup and injection sentinel directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /tmp/molecule-geoip-bak
+            - /tmp/tar-injected
+
+    - name: Verify --tags geoip steady state under --check --diff
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --tags
+          - geoip
+          - --check
+          - --diff
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_server_verify_geoip_tag_check
+      changed_when: false
+      no_log: true
+
+    - name: Assert --tags geoip reported changed=0 and leaked no credentials
+      ansible.builtin.assert:
+        that:
+          - pangolin_server_verify_geoip_tag_check.rc == 0
+          - pangolin_server_verify_geoip_tag_check.stdout is regex('rocky-10\s+:\s+ok=\d+\s+changed=0')
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_geoip_tag_check.stdout | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_geoip_tag_check.stdout | default(''))
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_geoip_tag_check.stderr | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_geoip_tag_check.stderr | default(''))
+      no_log: true
+
+    - name: Verify netrc drift is detected under --tags geoip --check --diff without leaking credentials
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --tags
+          - geoip
+          - --check
+          - --diff
+          - -e
+          - "pangolin_server_geoip_license_key={{ pangolin_server_verify_alt_maxmind_key }}"
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_server_verify_netrc_drift
+      changed_when: false
+      no_log: true
+
+    - name: Assert netrc drift reported changed=1 and leaked neither old nor new credentials
+      ansible.builtin.assert:
+        that:
+          - pangolin_server_verify_netrc_drift.rc == 0
+          - pangolin_server_verify_netrc_drift.stdout is regex('rocky-10\s+:\s+ok=\d+\s+changed=1')
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_netrc_drift.stdout | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_netrc_drift.stdout | default(''))
+          - pangolin_server_verify_alt_maxmind_key not in (pangolin_server_verify_netrc_drift.stdout | default(''))
+          - pangolin_server_verify_maxmind_acct not in (pangolin_server_verify_netrc_drift.stderr | default(''))
+          - pangolin_server_verify_maxmind_key not in (pangolin_server_verify_netrc_drift.stderr | default(''))
+          - pangolin_server_verify_alt_maxmind_key not in (pangolin_server_verify_netrc_drift.stderr | default(''))
+      no_log: true
+
+    - name: Verify disabling GeoIP removes timer, units, script, and credentials cleanly
+      block:
+        - name: Run converge with pangolin_server_geoip_enabled=false
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ ansible_inventory_sources[0] }}"
+              - "{{ playbook_dir }}/converge.yml"
+              - -e
+              - pangolin_server_geoip_enabled=false
+          environment:
+            ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+            ANSIBLE_VARS_ENABLED: host_group_vars
+            ANSIBLE_NOCOLOR: "1"
+            ANSIBLE_FORCE_COLOR: "0"
+          delegate_to: localhost
+          become: false
+          register: pangolin_server_verify_disable_run
+          changed_when: false
+          no_log: true
+
+        - name: Assert disable converge succeeded
+          ansible.builtin.assert:
+            that:
+              - pangolin_server_verify_disable_run.rc == 0
+
+        - name: Stat GeoIP updater artifacts after disabling GeoIP
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - /opt/pangolin/config/geoip-updater/netrc
+            - /opt/pangolin/config/geoip-updater
+            - /usr/local/libexec/pangolin-geoip-update.sh
+            - /etc/systemd/system/pangolin-geoip-update.timer
+            - /etc/systemd/system/pangolin-geoip-update.service
+          register: pangolin_server_verify_disabled_stats
+
+        - name: Assert all GeoIP updater credentials, script, and systemd units are absent
+          ansible.builtin.assert:
+            that:
+              - not item.stat.exists
+          loop: "{{ pangolin_server_verify_disabled_stats.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Slurp config.yml and docker-compose.yml after disabling GeoIP
+          ansible.builtin.slurp:
+            path: "{{ item }}"
+          loop:
+            - /opt/pangolin/config/pangolin/config.yml
+            - /opt/pangolin/docker-compose.yml
+          register: pangolin_server_verify_disabled_cfg
+          no_log: true
+
+        - name: Assert config.yml and docker-compose.yml omit GeoIP configuration when disabled
+          ansible.builtin.assert:
+            that:
+              - "'maxmind_db_path' not in (pangolin_server_verify_disabled_cfg.results[0].content | b64decode)"
+              - "'./config/geoip' not in (pangolin_server_verify_disabled_cfg.results[1].content | b64decode)"
+
+        - name: Verify idempotence with pangolin_server_geoip_enabled=false under --check
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ ansible_inventory_sources[0] }}"
+              - "{{ playbook_dir }}/converge.yml"
+              - --check
+              - -e
+              - pangolin_server_geoip_enabled=false
+          environment:
+            ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+            ANSIBLE_VARS_ENABLED: host_group_vars
+            ANSIBLE_NOCOLOR: "1"
+            ANSIBLE_FORCE_COLOR: "0"
+          delegate_to: localhost
+          become: false
+          register: pangolin_server_verify_disable_check
+          changed_when: false
+          no_log: true
+
+        - name: Assert disabled GeoIP --check run reported changed=0
+          ansible.builtin.assert:
+            that:
+              - pangolin_server_verify_disable_check.rc == 0
+              - pangolin_server_verify_disable_check.stdout is regex('rocky-10\s+:\s+ok=\d+\s+changed=0')
+      always:
+        - name: Re-run converge to restore GeoIP-enabled Molecule state
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ ansible_inventory_sources[0] }}"
+              - "{{ playbook_dir }}/converge.yml"
+          environment:
+            ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+            ANSIBLE_VARS_ENABLED: host_group_vars
+            ANSIBLE_NOCOLOR: "1"
+            ANSIBLE_FORCE_COLOR: "0"
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          no_log: true

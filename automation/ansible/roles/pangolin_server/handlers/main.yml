@@ -8,6 +8,21 @@
   when:
     - pangolin_server_manage_stack | bool
     - pangolin_server_compose_preexisting.stat.exists | default(false)
+    - not (pangolin_server_geoip_update.changed | default(false))
+    - not (pangolin_server_compose_recreated_pangolin | default(false))
+
+- name: Recreate pangolin service
+  community.docker.docker_compose_v2:
+    project_src: "{{ pangolin_server_install_dir }}"
+    services:
+      - pangolin
+    state: present
+    recreate: always
+    dependencies: false
+  when:
+    - pangolin_server_manage_stack | bool
+    - pangolin_server_compose_preexisting.stat.exists | default(false)
+    - not (pangolin_server_compose_recreated_pangolin | default(false))
 
 - name: Restart traefik service
   community.docker.docker_compose_v2:

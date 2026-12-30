@@ -1,0 +1,3 @@
+machine {{ pangolin_server_geoip_download_base_url | ansible.builtin.urlsplit('hostname') }}
+login {{ pangolin_server_geoip_account_id }}
+password {{ pangolin_server_geoip_license_key }}
