@@ -9,5 +9,9 @@
     pangolin_server_enable_olm_port: true
     pangolin_server_load_kernel_modules: false
     pangolin_server_manage_stack: false
+    pangolin_server_geoip_enabled: true
+    pangolin_server_geoip_download_base_url: "https://127.0.0.1:18444/geoip/databases"
+    pangolin_server_geoip_account_id: "molecule-maxmind-acct"
+    pangolin_server_geoip_license_key: "molecule-test-maxmind-license-key-012345"
   roles:
     - role: pangolin_server

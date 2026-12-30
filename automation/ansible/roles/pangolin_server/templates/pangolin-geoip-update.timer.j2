@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly MaxMind GeoLite2 database refresh for Pangolin
+
+[Timer]
+OnCalendar={{ pangolin_server_geoip_on_calendar }}
+RandomizedDelaySec={{ pangolin_server_geoip_randomized_delay_sec }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
