@@ -207,3 +207,27 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | Gandi LiveDNS PAT on the edge host | **Denied** | Traefik uses HTTP-01 challenges on `:80`, so DNS write credentials never reside on the internet-facing VM |
 
 > **Operational note (`service:gerbil` network-namespace coupling):** Because `traefik` uses `network_mode: "service:gerbil"`, `depends_on.gerbil.restart: true` cascades Compose-initiated `gerbil` restarts/updates to `traefik`. However, out-of-band `docker restart gerbil` or manual container replacement outside Compose still detaches `traefik` from the live network namespace until `traefik` is also recreated (`docker compose -f /opt/pangolin/docker-compose.yml up -d --force-recreate traefik`).
+
+---
+
+## 9. Pangolin Site Connector (`pangolin_client`)
+
+| Attribute | Value |
+| :--- | :--- |
+| **Principals & Runtime** | Dedicated non-root system user `pangolin-site` (`/usr/sbin/nologin`, `StateDirectory=pangolin-site` mode `0700`) running checksum-pinned `fosrl/cli` `0.25.0` (`pangolin up site`) under `pangolin-site.service` on Debian 13 LXC `pangolin-client` (`192.168.1.46`) |
+| **Code Authority** | `automation/ansible/roles/pangolin_client/` and `automation/ansible/playbooks/deploy-pangolin-client.yaml` |
+| **Secret Storage** | `pangolin_client_site_id` and `pangolin_client_site_secret` encrypted in the private environment companion repository (**Flint Quill**) SOPS inventory (`no_log: true`), rendered to root-only `/etc/pangolin-site/pangolin-site.env` (`0600`, `root:root`) and injected via systemd `EnvironmentFile`. On startup, `fosrl/cli` also persists runtime site config to `/var/lib/pangolin-site/.config/pangolin/site.json` inside `StateDirectory=pangolin-site` (`0700`, `UMask=0077`, producing `0600` owned by `pangolin-site`). |
+| **Rotation** | Rotate or regenerate site credentials in the Pangolin dashboard, update the encrypted `pangolin_clients` SOPS file interactively (never via CLI argv), and re-run `ansible-playbook playbooks/deploy-pangolin-client.yaml` to re-render the `0600` `EnvironmentFile` and restart `pangolin-site.service` |
+
+### Granted Capabilities & Explicit Denials
+
+| Capability / Setting | Status | Rationale |
+| :--- | :--- | :--- |
+| Checksum-pinned static `fosrl/cli` `0.25.0` binary (`/usr/local/bin/pangolin`, `0755`, `root:root`) | **Granted** | Verifies downloaded binary integrity via exact 64-hex SHA-256 digest before installation and avoids shell installer scripts or nested Docker inside an LXC |
+| Outbound `https://` WebSocket + userspace WireGuard tunnel to the edge gateway | **Granted** | Establishes outbound-only connectivity from the LAN site connector to the public Pangolin gateway with zero residential port forwarding |
+| Root-only `0600` `EnvironmentFile` (`/etc/pangolin-site/pangolin-site.env`) + `0700` `StateDirectory` | **Granted** | Systemd loads credentials as PID 1 and passes them only via process environment; the non-root `pangolin-site` process cannot read the env file on disk and zero secrets appear in CLI `argv`. `fosrl/cli` persists runtime `site.json` (`0600`, `UMask=0077`) under `/var/lib/pangolin-site/.config/pangolin/`, and `EnvironmentFile` env vars override `site.json` on restart or rotation (`CLI flags > Environment variables > Config file`). |
+| Strict systemd sandboxing (`NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `PrivateDevices=true`, `ProtectProc=invisible`, `MemoryDenyWriteExecute=true`, `SystemCallFilter=@system-service ~@privileged @resources`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK`, `MemoryMax=256M`, `TasksMax=128`) | **Granted** | Bounds filesystem, process, syscall, memory, and task blast radius (requires LXC `nesting = true` on Proxmox VE 9 / Debian 13) |
+| `CAP_NET_ADMIN` / `CapabilityBoundingSet` / `AmbientCapabilities` | **Denied (empty)** | Userspace WireGuard eliminates kernel network interface privileges; the service runs with zero Linux capabilities (`CapEff=0000000000000000`) |
+| Plaintext `http://` Pangolin endpoint URL | **Denied** | Role assertion fails closed unless `pangolin_client_endpoint` starts with `https://`, protecting site authentication over untrusted networks |
+| CLI flag secret passing (`--id` / `--secret` in `ExecStart`) | **Denied** | Prevents exposing `SITE_ID` and `SITE_SECRET` in `/proc/<pid>/cmdline`, `ps`, or `systemctl status` output |
+| Inbound residential router port forwarding (`80`, `443`, `51820`) | **Denied** | Site connector initiates outbound connections only; residential WAN remains closed to unsolicited inbound traffic |

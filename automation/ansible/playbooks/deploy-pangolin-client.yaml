@@ -1,0 +1,10 @@
+---
+- name: Deploy hardened Pangolin CLI site connector
+  hosts: pangolin_clients
+  become: true
+
+  roles:
+    - role: pangolin_client
+      tags:
+        - pangolin
+        - pangolin_client

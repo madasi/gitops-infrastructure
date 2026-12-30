@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  author: madasi
+  description: Deploy checksum-pinned fosrl/cli Pangolin site connector as a hardened non-root systemd service on Debian 13
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+
+dependencies: []
