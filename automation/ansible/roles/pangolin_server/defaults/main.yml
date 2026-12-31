@@ -54,6 +54,13 @@ pangolin_server_traefik_insecure_skip_verify: false
 pangolin_server_traefik_ping_address: "127.0.0.1:8082"
 pangolin_server_traefik_hsts_seconds: 31536000
 
+# Tuned for burstable low-RAM edge VMs (e2-micro) so spawning `traefik healthcheck`
+# does not thrash swap or trip false-unhealthy timeouts during Ansible/maintenance runs
+pangolin_server_traefik_healthcheck_interval: "30s"
+pangolin_server_traefik_healthcheck_timeout: "10s"
+pangolin_server_traefik_healthcheck_retries: 3
+pangolin_server_traefik_healthcheck_start_period: "15s"
+
 # Dual-stack Compose bridge network and exposed ports
 pangolin_server_network_name: pangolin
 pangolin_server_enable_ipv6: true
