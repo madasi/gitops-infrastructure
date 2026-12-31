@@ -23,6 +23,14 @@ domains:
 
 server:
   secret: {{ pangolin_server_secret | to_json }}
+{% if pangolin_server_geoip_enabled | bool %}
+{% if 'GeoLite2-Country' in pangolin_server_geoip_editions %}
+  maxmind_db_path: "/geoip/GeoLite2-Country.mmdb"
+{% endif %}
+{% if 'GeoLite2-ASN' in pangolin_server_geoip_editions %}
+  maxmind_asn_path: "/geoip/GeoLite2-ASN.mmdb"
+{% endif %}
+{% endif %}
   cors:
     origins:
       - {{ ('https://' ~ pangolin_server_dashboard_domain) | to_json }}

@@ -85,3 +85,17 @@ pangolin_server_gerbil_pids_limit: 128
 # Docker json-file log rotation
 pangolin_server_log_max_size: 10m
 pangolin_server_log_max_file: "3"
+
+# Optional MaxMind GeoIP database updater (host systemd.timer; zero always-on sidecar container).
+# Defaults to GeoLite2-Country only (~9 MB). Append 'GeoLite2-ASN' to pangolin_server_geoip_editions
+# in the future to enable ASN-based Access Rules as well.
+pangolin_server_geoip_enabled: false
+pangolin_server_geoip_editions:
+  - GeoLite2-Country
+pangolin_server_geoip_download_base_url: "https://download.maxmind.com/geoip/databases"
+pangolin_server_geoip_account_id: ""
+pangolin_server_geoip_license_key: ""
+pangolin_server_geoip_on_calendar: "Sun *-*-* 04:15:00 America/Chicago"
+pangolin_server_geoip_randomized_delay_sec: "15m"
+pangolin_server_geoip_manage_timer: true
+pangolin_server_geoip_run_initial_update: true
