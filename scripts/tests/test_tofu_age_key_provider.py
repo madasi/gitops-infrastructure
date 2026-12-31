@@ -290,6 +290,65 @@ class KeyProviderRecipientTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mod.unwrap_key("not!valid!base64", key_file)
 
+    def test_rejects_duplicate_yaml_keys_in_sops_yaml(self) -> None:
+        mod = load_key_provider_module()
+        first = "age1" + "a" * 58
+        second = "age1" + "b" * 58
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - path_regex: terraform\\.tfstate$\n    age: '{first}'\n    age: '{second}'\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "duplicate key"):
+                mod.get_age_recipients(root, TEST_STATE_PATH)
+
+    def test_rejects_unknown_creation_rule_keys_such_as_typoed_path_regex(self) -> None:
+        mod = load_key_provider_module()
+        key = "age1" + "a" * 58
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - path-regex: .*\\.sops\\.yaml$\n    age: '{key}'\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, r"unsupported key\(s\): path-regex"):
+                mod.get_age_recipients(root, TEST_STATE_PATH)
+
+    def test_validates_all_creation_rules_upfront_even_after_match(self) -> None:
+        mod = load_key_provider_module()
+        key = "age1" + "a" * 58
+        cases = [
+            (
+                f"creation_rules:\n  - path_regex: terraform\\.tfstate$\n    age: '{key}'\n  - path_regex: never$\n    age: 'age1bad'\n",
+                "Invalid age recipient",
+            ),
+            (
+                f"creation_rules:\n  - path_regex: terraform\\.tfstate$\n    age: '{key}'\n  - path_regex: '[unclosed'\n    age: '{key}'\n",
+                "Invalid path_regex",
+            ),
+            (
+                f"creation_rules:\n  - path_regex: terraform\\.tfstate$\n    age: '{key}'\n  - path_regex: never$\n    key_groups:\n      - age:\n          - '{key}'\n",
+                "key_groups/shamir_threshold",
+            ),
+            (
+                f"creation_rules:\n  - path_regex: terraform\\.tfstate$\n    age: '{key}'\n  - path_regex: never$\n    age: '{key}'\n    extra_rule_key: true\n",
+                r"unsupported key\(s\): extra_rule_key",
+            ),
+        ]
+        for cfg_text, expected in cases:
+            with self.subTest(expected=expected):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    (root / ".sops.yaml").write_text(cfg_text, encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        mod.get_age_recipients(root, TEST_STATE_PATH)
+
+    def test_extract_incoming_wrapped_b64_rejects_extra_inner_keys(self) -> None:
+        mod = load_key_provider_module()
+        with self.assertRaisesRegex(RuntimeError, "Malformed OpenTofu external_data payload"):
+            mod._extract_incoming_wrapped_b64({"external_data": {"age": "YWJj", "extra": "leak"}})
+
 
 class KeyProviderProtocolTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -625,6 +684,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
                 {"external_data": {"age": None}},
                 {"external_data": {"age": ""}},
                 {"external_data": {"age": False}},
+                {"external_data": {"age": "YWJj", "extra": "leak"}},
                 {"external_data": "corrupt"},
             ]
             for payload in bad_payloads:
@@ -633,6 +693,45 @@ class KeyProviderProtocolTests(unittest.TestCase):
                         invoke_provider(copied_script, payload, key_file, cwd=module_dir)
                     self.assertIn("Malformed OpenTofu external_data payload", ctx.exception.stderr)
                     self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
+
+    def test_rejects_duplicate_json_keys_on_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+            module_dir = root / "automation" / "terraform" / "proxmox"
+            module_dir.mkdir(parents=True)
+
+            key_file = root / "keys.txt"
+            subprocess.run(["age-keygen", "-o", str(key_file)], check=True, capture_output=True)
+            pub_key = subprocess.run(
+                ["age-keygen", "-y", str(key_file)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - path_regex: ^automation/terraform/.*/terraform\\.tfstate$\n    age: '{pub_key}'\n",
+                encoding="utf-8",
+            )
+
+            raw_payloads = [
+                '{"external_data": null, "external_data": {"age": "YWJj"}}\n',
+                '{"external_data": {"age": "YWJj", "age": "ZGVm"}}\n',
+            ]
+            env = {**os.environ, "SOPS_AGE_KEY_FILE": str(key_file)}
+            for raw in raw_payloads:
+                with self.subTest(raw=raw.strip()):
+                    proc = subprocess.run(
+                        [sys.executable, str(copied_script)],
+                        input=raw,
+                        text=True,
+                        capture_output=True,
+                        cwd=str(module_dir),
+                        env=env,
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("duplicate JSON key", proc.stderr)
+                    self.assertEqual(len(proc.stdout.splitlines()), 1)
 
     def test_three_recipient_pq_state_wrap_and_independent_unwrap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

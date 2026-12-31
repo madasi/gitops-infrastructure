@@ -6,25 +6,35 @@ This validates file structure without invoking SOPS or decrypting values:
   - Rejects duplicate YAML keys (prevents plaintext shadow keys).
   - Scans comments via PyYAML's lexer (`yaml.scan`), permitting valid
     SOPS-encrypted full-line and inline comments (`#ENC[AES256_GCM,...,type:comment]`)
-    while rejecting plaintext YAML comments everywhere (including block-scalar
-    headers, intermediate-indent lines, apostrophe scalars, and trailing EOF).
+    and bare `#` spacer lines while rejecting plaintext YAML comments everywhere
+    (including block-scalar headers, intermediate-indent lines, apostrophe
+    scalars, and trailing EOF).
   - Verifies strict SOPS `ENC[AES256_GCM,...]` ciphertext format on all payload
-    leaves (supporting str/int/float/bool/bytes/time) and the SOPS `mac`.
+    leaves (supporting str/int/float/bool/bytes/time, plus `type:comment` on YAML
+    list elements as serialized by `sops 3.13.3`) and the SOPS `mac`.
   - Allowlists `sops:` metadata keys (`age`, `lastmodified`, `mac`,
-    `unencrypted_suffix: _unencrypted`, `version`) and `sops.age[]` keys
-    (`recipient`, `enc`), rejects duplicate recipients, and validates age armor.
-  - Fails closed if `.sops.yaml` is missing, malformed, contains `filename_regex`,
-    contains invalid or comma-less age recipient tokens, or if
-    `sops.age[].recipient` does not match the active `.sops.yaml` rule.
+    `unencrypted_suffix: _unencrypted`, `version` as semver) and `sops.age[]`
+    keys (`recipient`, `enc`), rejects duplicate recipients, and validates age armor.
+  - Fails closed if `.sops.yaml` is missing, malformed, has duplicate YAML keys,
+    contains `filename_regex`, `key_groups`, `shamir_threshold`, or unknown
+    `creation_rules` keys, contains invalid or comma-less age recipient tokens,
+    or if `sops.age[].recipient` does not match the active `.sops.yaml` rule.
+    Validates every `creation_rules` entry upfront whenever `.sops.yaml` exists,
+    even when zero SOPS/state files are checked.
 - OpenTofu state files (`*.tfstate`):
   - Rejects duplicate JSON keys, plaintext keys (`resources`, `outputs`), and
     unexpected top-level keys outside the OpenTofu client-side encryption envelope.
   - Validates base64 encoding on `encrypted_data`, base64-encoded JSON objects
-    in `meta`, and `.sops.yaml` rule coverage for the state file path.
+    in `meta`, required `key_provider.external.age` with exact `external_data`
+    and `age` key sets and an `age-encryption.org/v1\n` payload prefix, and
+    `.sops.yaml` rule coverage for the state file path.
 - Supports `--staged` to inspect Git staged index blobs (`git show :path`) from
   any working directory inside the repository, checking ALL tracked SOPS and
   `.tfstate` files whenever `.sops.yaml`/`.sops.yml` is staged or deleted, and
   rejecting symlinks, nested `.sops.yaml`, and `.sops.yml` config files.
+- Non-staged worktree scans resolve the Git repo root via
+  `git rev-parse --show-toplevel` (falling back to `.` outside Git repos) so
+  subdirectory invocations scan the full repo with root-relative paths.
 """
 
 from __future__ import annotations
@@ -41,6 +51,9 @@ import yaml
 SOPS_CIPHERTEXT_RE = re.compile(
     r"^ENC\[AES256_GCM,data:[A-Za-z0-9+/=]*,iv:[A-Za-z0-9+/=]+,tag:[A-Za-z0-9+/=]+,type:(str|int|float|bool|bytes|time)\]$"
 )
+SOPS_COMMENT_CIPHERTEXT_RE = re.compile(
+    r"^ENC\[AES256_GCM,data:[A-Za-z0-9+/=]*,iv:[A-Za-z0-9+/=]+,tag:[A-Za-z0-9+/=]+,type:comment\]$"
+)
 SOPS_COMMENT_RE = re.compile(
     r"^#ENC\[AES256_GCM,data:[A-Za-z0-9+/=]*,iv:[A-Za-z0-9+/=]+,tag:[A-Za-z0-9+/=]+,type:comment\]$"
 )
@@ -48,8 +61,10 @@ AGE_RECIPIENT_RE = re.compile(r"^age1[0-9a-z]{58,}$")
 ISO8601_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
 )
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$")
 AGE_ARMOR_BEGIN = "-----BEGIN AGE ENCRYPTED FILE-----"
 AGE_ARMOR_END = "-----END AGE ENCRYPTED FILE-----"
+ALLOWED_CREATION_RULE_KEYS = {"path_regex", "age"}
 ALLOWED_SOPS_METADATA_KEYS = {"age", "lastmodified", "mac", "unencrypted_suffix", "version"}
 ALLOWED_SOPS_AGE_ENTRY_KEYS = {"recipient", "enc"}
 ALLOWED_TFSTATE_KEYS = {"serial", "lineage", "meta", "encrypted_data", "encryption_version"}
@@ -89,19 +104,23 @@ def _unique_json_object_pairs(pairs: list[tuple[str, object]]) -> dict:
     return obj
 
 
-def is_ciphertext(value: object) -> bool:
-    return isinstance(value, str) and bool(SOPS_CIPHERTEXT_RE.fullmatch(value))
+def is_ciphertext(value: object, *, allow_comment: bool = False) -> bool:
+    if not isinstance(value, str):
+        return False
+    if SOPS_CIPHERTEXT_RE.fullmatch(value):
+        return True
+    return allow_comment and bool(SOPS_COMMENT_CIPHERTEXT_RE.fullmatch(value))
 
 
-def payload_leaves(value: object):
+def _iter_payload_leaves(value: object, *, in_list: bool = False):
     if isinstance(value, dict):
         for child in value.values():
-            yield from payload_leaves(child)
+            yield from _iter_payload_leaves(child, in_list=False)
     elif isinstance(value, list):
         for child in value:
-            yield from payload_leaves(child)
+            yield from _iter_payload_leaves(child, in_list=True)
     else:
-        yield value
+        yield value, in_list
 
 
 def _parse_age_string(value: str, source: str) -> set[str]:
@@ -136,11 +155,13 @@ def _extract_age_recipients(raw_value: object, source: str) -> set[str]:
     raise ValueError(f"Unsupported age recipient type in {source}: {type(raw_value).__name__}")
 
 
-def expected_sops_recipients(sops_config_text: str | None, rel_path: str) -> set[str]:
+def parse_sops_config(
+    sops_config_text: str | None,
+) -> list[tuple[re.Pattern[str] | None, set[str]]]:
     if not sops_config_text or not sops_config_text.strip():
         raise ValueError("Required .sops.yaml is missing or empty")
     try:
-        doc = yaml.safe_load(sops_config_text)
+        doc = yaml.load(sops_config_text, Loader=UniqueKeyLoader)
     except yaml.YAMLError as exc:
         raise ValueError(f"Failed to parse .sops.yaml ({exc})") from exc
     if not isinstance(doc, dict):
@@ -149,6 +170,7 @@ def expected_sops_recipients(sops_config_text: str | None, rel_path: str) -> set
     if not isinstance(rules, list) or not rules:
         raise ValueError(".sops.yaml must define a non-empty creation_rules list")
 
+    parsed_rules: list[tuple[re.Pattern[str] | None, set[str]]] = []
     for idx, rule in enumerate(rules):
         if not isinstance(rule, dict):
             raise ValueError(f".sops.yaml creation_rules[{idx}] must be a mapping")
@@ -157,33 +179,49 @@ def expected_sops_recipients(sops_config_text: str | None, rel_path: str) -> set
                 f".sops.yaml creation_rules[{idx}] uses unsupported filename_regex "
                 "(ignored by SOPS v3, which treats it as a catch-all); use path_regex instead"
             )
+        if "key_groups" in rule or "shamir_threshold" in rule:
+            raise ValueError(
+                f".sops.yaml creation_rules[{idx}] uses unsupported key_groups/shamir_threshold"
+            )
+        unexpected = sorted(str(k) for k in set(rule.keys()) - ALLOWED_CREATION_RULE_KEYS)
+        if unexpected:
+            raise ValueError(
+                f".sops.yaml creation_rules[{idx}] contains unsupported key(s): "
+                f"{', '.join(unexpected)}"
+            )
 
-    for idx, rule in enumerate(rules):
         path_regex = rule.get("path_regex")
-        if path_regex is not None and path_regex != "":
+        if path_regex is None:
+            compiled: re.Pattern[str] | None = None
+        else:
             if not isinstance(path_regex, str):
                 raise ValueError(
                     f".sops.yaml creation_rules[{idx}].path_regex must be a string"
                 )
             try:
-                if not re.search(path_regex, rel_path):
-                    continue
+                compiled = re.compile(path_regex)
             except re.error as exc:
                 raise ValueError(
                     f"Invalid path_regex in .sops.yaml creation_rules[{idx}]: {exc}"
                 ) from exc
 
-        if rule.get("key_groups") is not None or rule.get("shamir_threshold") is not None:
-            raise ValueError(
-                f".sops.yaml creation_rules[{idx}] uses unsupported key_groups/shamir_threshold"
-            )
-
         recipients = _extract_age_recipients(rule.get("age"), f".sops.yaml creation_rules[{idx}]")
         if not recipients:
             raise ValueError(f".sops.yaml creation_rules[{idx}] has no valid age recipients")
-        return recipients
+        parsed_rules.append((compiled, recipients))
 
+    return parsed_rules
+
+
+def expected_sops_recipients(sops_config_text: str | None, rel_path: str) -> set[str]:
+    for compiled, recipients in parse_sops_config(sops_config_text):
+        if compiled is None or compiled.search(rel_path):
+            return recipients
     raise ValueError(f"No .sops.yaml creation_rules entry matches {rel_path}")
+
+
+def _is_allowed_yaml_comment(comment: str) -> bool:
+    return comment == "#" or bool(SOPS_COMMENT_RE.fullmatch(comment))
 
 
 def _scan_comment_gap(raw_text: str, start: int, end: int, bad_lines: set[int]) -> None:
@@ -198,7 +236,7 @@ def _scan_comment_gap(raw_text: str, start: int, end: int, bad_lines: set[int]) 
         if hash_idx == -1:
             continue
         comment = seg[hash_idx:].strip()
-        if not SOPS_COMMENT_RE.fullmatch(comment):
+        if not _is_allowed_yaml_comment(comment):
             bad_lines.add(base_lineno + line_offset)
 
 
@@ -223,7 +261,7 @@ def find_plaintext_yaml_comments(raw_text: str) -> list[int]:
             hash_idx = header.find("#")
             if hash_idx != -1:
                 comment = header[hash_idx:].strip()
-                if not SOPS_COMMENT_RE.fullmatch(comment):
+                if not _is_allowed_yaml_comment(comment):
                     bad_lines.add(token.start_mark.line + 1)
 
         if token.end_mark.index > prev_end:
@@ -343,14 +381,15 @@ def check_sops_content(
 
     if not is_ciphertext(metadata.get("mac")):
         errors.append(f"{rel_path}: missing or malformed encrypted SOPS integrity MAC")
-    if not isinstance(metadata.get("version"), str) or not metadata["version"].strip():
-        errors.append(f"{rel_path}: missing SOPS version metadata")
+    version = metadata.get("version")
+    if not isinstance(version, str) or not SEMVER_RE.fullmatch(version):
+        errors.append(f"{rel_path}: sops.version must be a valid semantic version")
 
     payload = {key: value for key, value in document.items() if key != "sops"}
-    leaves = list(payload_leaves(payload))
+    leaves = list(_iter_payload_leaves(payload))
     if not leaves:
         errors.append(f"{rel_path}: no encrypted payload values found")
-    elif any(not is_ciphertext(value) for value in leaves):
+    elif any(not is_ciphertext(value, allow_comment=allow_comment) for value, allow_comment in leaves):
         errors.append(f"{rel_path}: found payload value(s) that are not valid SOPS ciphertext")
 
     return errors
@@ -390,6 +429,10 @@ def check_tfstate_content(
     if not isinstance(meta, dict) or not meta:
         errors.append(f"{rel_path}: missing OpenTofu encryption metadata")
     else:
+        if "key_provider.external.age" not in meta:
+            errors.append(
+                f"{rel_path}: OpenTofu meta missing required 'key_provider.external.age' entry"
+            )
         for key, value in meta.items():
             if not _is_valid_base64(value):
                 errors.append(f"{rel_path}: OpenTofu meta[{key!r}] must be valid base64")
@@ -406,11 +449,28 @@ def check_tfstate_content(
                 errors.append(f"{rel_path}: OpenTofu meta[{key!r}] must decode to a JSON object")
                 continue
             if key == "key_provider.external.age":
+                if set(meta_obj.keys()) != {"external_data"}:
+                    errors.append(
+                        f"{rel_path}: OpenTofu meta[{key!r}] must contain only 'external_data'"
+                    )
+                    continue
                 ext_data = meta_obj.get("external_data")
-                if not isinstance(ext_data, dict) or not _is_valid_base64(ext_data.get("age")):
+                if not isinstance(ext_data, dict) or set(ext_data.keys()) != {"age"}:
+                    errors.append(
+                        f"{rel_path}: OpenTofu meta[{key!r}].external_data must contain only 'age'"
+                    )
+                    continue
+                raw_age = ext_data.get("age")
+                if not _is_valid_base64(raw_age):
                     errors.append(
                         f"{rel_path}: OpenTofu meta[{key!r}] missing valid base64 external_data.age"
                     )
+                else:
+                    decoded_age = base64.b64decode(raw_age, validate=True)
+                    if not decoded_age.startswith(b"age-encryption.org/v1\n"):
+                        errors.append(
+                            f"{rel_path}: OpenTofu meta[{key!r}] external_data.age is not a valid age payload"
+                        )
 
     try:
         expected_sops_recipients(sops_config_text, rel_path)
@@ -553,15 +613,35 @@ def _collect_staged_paths(
     return clean_sops, clean_state, sops_cfg, pre_errors, repo_root
 
 
-def _collect_worktree_paths() -> tuple[list[str], list[str], str | None, list[str]]:
+def _resolve_worktree_root(cwd: Path | None = None) -> Path:
+    fallback = cwd or Path(".")
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return fallback
+    root_str = proc.stdout.strip()
+    return Path(root_str) if root_str else fallback
+
+
+def _collect_worktree_paths(
+    cwd: Path | None = None,
+) -> tuple[list[str], list[str], str | None, list[str], Path]:
+    repo_root = _resolve_worktree_root(cwd)
     pre_errors: list[str] = []
     sops_files: list[str] = []
     state_files: list[str] = []
 
-    for path in sorted(Path(".").rglob("*")):
-        if ".git" in path.parts or ".terraform" in path.parts:
+    for path in sorted(repo_root.rglob("*")):
+        rel_path = path.relative_to(repo_root)
+        if ".git" in rel_path.parts or ".terraform" in rel_path.parts:
             continue
-        rel = path.as_posix()
+        rel = rel_path.as_posix()
         if _is_sops_config_path(rel):
             if rel != ".sops.yaml":
                 pre_errors.append(
@@ -583,11 +663,11 @@ def _collect_worktree_paths() -> tuple[list[str], list[str], str | None, list[st
             elif path.is_file():
                 state_files.append(rel)
 
-    sops_cfg_path = Path(".sops.yaml")
+    sops_cfg_path = repo_root / ".sops.yaml"
     sops_cfg: str | None = None
     if sops_cfg_path.is_file() and not sops_cfg_path.is_symlink():
         sops_cfg = sops_cfg_path.read_text(encoding="utf-8")
-    return sops_files, state_files, sops_cfg, pre_errors
+    return sops_files, state_files, sops_cfg, pre_errors, repo_root
 
 
 def main() -> int:
@@ -608,8 +688,14 @@ def main() -> int:
         sops_files, state_files, sops_cfg, errors, repo_root = _collect_staged_paths()
         read_fn = lambda rel: _read_staged_blob(rel, repo_root)  # noqa: E731
     else:
-        sops_files, state_files, sops_cfg, errors = _collect_worktree_paths()
-        read_fn = lambda rel: Path(rel).read_text(encoding="utf-8")  # noqa: E731
+        sops_files, state_files, sops_cfg, errors, repo_root = _collect_worktree_paths()
+        read_fn = lambda rel: (repo_root / rel).read_text(encoding="utf-8")  # noqa: E731
+
+    if sops_cfg is not None:
+        try:
+            parse_sops_config(sops_cfg)
+        except ValueError as exc:
+            errors.append(f".sops.yaml: {exc}")
 
     for rel in sops_files:
         errors.extend(check_sops_content(rel, read_fn(rel), sops_cfg))
