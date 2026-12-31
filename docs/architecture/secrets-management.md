@@ -69,16 +69,21 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
    cat ~/.config/sops/age/keys-new.txt >> ~/.config/sops/age/keys.txt
    chmod 600 ~/.config/sops/age/keys.txt
    ```
-3. **Update `.sops.yaml` to the new public recipient:** On a feature branch (`chore/rotate-age-key`), replace the old `age1...` public key in `.sops.yaml` (for both the `*.sops.yaml` and `terraform.tfstate` creation rules) with the new public key.
-4. **Re-encrypt all SOPS files:** Run `sops updatekeys` on every `*.sops.yaml` file in the repository. SOPS decrypts using the old private key in `keys.txt` and re-encrypts exclusively for the new recipient in `.sops.yaml`:
+3. **Update `.sops.yaml` to the new public recipient(s):** On a feature branch (`chore/rotate-age-key`), update `.sops.yaml` (for both the `*.sops.yaml` and `terraform.tfstate` creation rules) with the new comma-separated `age1pq1...` recipient list.
+4. **Rotate data keys and recipients on all SOPS files (`sops rotate -i`, not `sops updatekeys`):** Use `sops rotate -i --add-age <new_pub> --rm-age <old_pub>` on every `*.sops.yaml` file in the repository. Unlike `sops updatekeys` (which only re-wraps the *existing* AES-256 data key, leaving future edits decryptable by anyone holding the retired `age` key plus any historical Git commit), `sops rotate -i` mints a **brand-new AES-256 data key** and re-encrypts every value exclusively for the new recipient(s):
    ```bash
-   sops updatekeys -y automation/ansible/inventory/group_vars/all/secrets.sops.yaml
-   sops updatekeys -y automation/ansible/inventory/group_vars/all/generated.sops.yaml
+   env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" \
+     sops rotate -i --add-age "<new_pub>" --rm-age "<old_pub>" \
+     automation/ansible/inventory/group_vars/all/secrets.sops.yaml
+   env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" \
+     sops rotate -i --add-age "<new_pub>" --rm-age "<old_pub>" \
+     automation/ansible/inventory/group_vars/all/generated.sops.yaml
    ```
-5. **Re-encrypt OpenTofu state:** Run `tofu refresh` inside `automation/terraform/proxmox/`. OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key in `keys.txt` and mints a fresh DEK wrapped exclusively for the new recipient in `.sops.yaml`:
+   *(Reserve `sops updatekeys` strictly for non-security recipient additions where no old key is being retired or compromised.)*
+5. **Re-encrypt OpenTofu state:** Run `tofu apply -refresh-only` inside `automation/terraform/proxmox/`. OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key, mints a fresh random 32-byte DEK wrapped exclusively for the recipient(s) in `.sops.yaml`, runs its mandatory round-trip decrypt self-check, and rewrites `terraform.tfstate`:
    ```bash
    cd automation/terraform/proxmox
-   tofu refresh
+   tofu apply -refresh-only
    ```
 6. **Verify before merging or retiring the old key:** Isolate SOPS from the default `~/.config/sops/age/keys.txt` file (which still holds both keys during transition) by overriding `XDG_CONFIG_HOME` alongside `SOPS_AGE_KEY_FILE`. Without `XDG_CONFIG_HOME=/nonexistent`, `sops` still reads `~/.config/sops/age/keys.txt` as a fallback even when `SOPS_AGE_KEY_FILE` is set, which can mask a failed re-encryption.
    ```bash
