@@ -32,7 +32,7 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 ## Continuous Integration
 
 GitHub Actions validates every pull request and push to `main` using read-only checks (CI never deploys infrastructure or decrypts SOPS secrets):
-* Secret scanning (Gitleaks) and SOPS ciphertext metadata verification
+* Secret scanning (Gitleaks), forbidden key/backup-state filename denylist, strict SOPS ciphertext and encrypted OpenTofu state verification, and script unit tests
 * YAML linting (`yamllint`), Ansible syntax checks, and strict `ansible-lint`
 * OpenTofu formatting (`tofu fmt -check`), validation (`tofu validate`), `tflint`, and `trivy config` security scanning
 
