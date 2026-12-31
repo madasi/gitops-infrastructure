@@ -8,14 +8,18 @@ Recipient selection & safety policy (fail closed):
 - Never falls back to deriving recipients from local private keys in `keys.txt`.
 - Respects `SOPS_AGE_KEY_FILE` and `XDG_CONFIG_HOME` (so `XDG_CONFIG_HOME=/nonexistent`
   prevents silent fallback to `~/.config/sops/age/keys.txt`).
+- Rejects `filename_regex` (ignored by SOPS v3, which treats it as a catch-all)
+  and requires comma-separated strings or YAML lists for `age`, matching SOPS v3.
 - Rejects `key_groups` and `shamir_threshold` because `age -r` cannot enforce
   SOPS threshold cryptography.
 - Requires invocation from an OpenTofu module directory inside the repository
   (fails closed if run from outside the repository or from the repository root).
-- Selects only the first `creation_rules` entry whose `path_regex` (or
-  `filename_regex`) matches the invoking module's relative `terraform.tfstate`
-  path (or an explicit catch-all rule without path/filename regex), regardless
-  of rule count, and fails closed if none match.
+- Selects only the first `creation_rules` entry whose `path_regex` matches the
+  invoking module's relative `terraform.tfstate` path (or an explicit catch-all
+  rule without `path_regex`), regardless of rule count, and fails closed if none
+  match.
+- Validates incoming OpenTofu `external_data` payloads strictly so malformed or
+  null `external_data.age` values never fail open into fresh-state mode.
 - Performs a mandatory round-trip unwrap self-check on the newly wrapped DEK
   using the active identity file before responding, preventing silent lockout
   from a typoed or mismatched `.sops.yaml` recipient.
@@ -46,33 +50,46 @@ AGE_RECIPIENT_RE = re.compile(r"^age1[0-9a-z]{58,}$")
 
 
 def get_age_key_file() -> Path:
-    env_path = os.environ.get("SOPS_AGE_KEY_FILE")
+    env_path = (os.environ.get("SOPS_AGE_KEY_FILE") or "").strip()
     if env_path:
         return Path(env_path).expanduser()
-    xdg_config = os.environ.get("XDG_CONFIG_HOME")
+    xdg_config = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
     if xdg_config:
         return Path(xdg_config).expanduser() / "sops" / "age" / "keys.txt"
     return Path.home() / ".config" / "sops" / "age" / "keys.txt"
+
+
+def _parse_age_string(value: str, source: str) -> list[str]:
+    if not value.strip():
+        return []
+    parts = value.split(",")
+    tokens: list[str] = []
+    for part in parts:
+        tok = part.strip()
+        if not tok:
+            raise RuntimeError(f"Empty age recipient segment in {source}: {value!r}")
+        if not AGE_RECIPIENT_RE.fullmatch(tok):
+            raise RuntimeError(f"Invalid age recipient in {source}: {tok!r}")
+        tokens.append(tok)
+    return tokens
 
 
 def _extract_age_values(raw_value: object, source: str) -> list[str]:
     if raw_value is None:
         return []
     if isinstance(raw_value, str):
-        tokens = [tok.strip() for tok in re.split(r"[\s,]+", raw_value) if tok.strip()]
-    elif isinstance(raw_value, list):
-        tokens = []
+        return _parse_age_string(raw_value, source)
+    if isinstance(raw_value, list):
+        tokens: list[str] = []
         for entry in raw_value:
             if not isinstance(entry, str):
                 raise RuntimeError(f"Invalid non-string age recipient in {source}: {entry!r}")
-            tokens.extend(tok.strip() for tok in re.split(r"[\s,]+", entry) if tok.strip())
-    else:
-        raise RuntimeError(f"Unsupported age recipient type in {source}: {type(raw_value).__name__}")
-
-    for token in tokens:
-        if not AGE_RECIPIENT_RE.fullmatch(token):
-            raise RuntimeError(f"Invalid age recipient in {source}: {token!r}")
-    return tokens
+            parsed = _parse_age_string(entry, source)
+            if not parsed:
+                raise RuntimeError(f"Empty age recipient entry in {source}: {entry!r}")
+            tokens.extend(parsed)
+        return tokens
+    raise RuntimeError(f"Unsupported age recipient type in {source}: {type(raw_value).__name__}")
 
 
 def _select_state_rule(
@@ -83,41 +100,28 @@ def _select_state_rule(
     for idx, rule in enumerate(creation_rules):
         if not isinstance(rule, dict):
             raise RuntimeError(f"{sops_config} creation_rules[{idx}] must be a mapping.")
+        if "filename_regex" in rule:
+            raise RuntimeError(
+                f"{sops_config} creation_rules[{idx}] uses unsupported filename_regex "
+                "(ignored by SOPS v3, which treats it as a catch-all); use path_regex instead."
+            )
 
-    state_name = Path(state_path).name
     for idx, rule in enumerate(creation_rules):
         path_regex = rule.get("path_regex")
-        filename_regex = rule.get("filename_regex")
-        if (path_regex is None or path_regex == "") and (
-            filename_regex is None or filename_regex == ""
-        ):
+        if path_regex is None or path_regex == "":
             return idx, rule
 
-        if path_regex is not None and path_regex != "":
-            if not isinstance(path_regex, str):
-                raise RuntimeError(
-                    f"{sops_config} creation_rules[{idx}].path_regex must be a string."
-                )
-            try:
-                if not re.search(path_regex, state_path):
-                    continue
-            except re.error as exc:
-                raise RuntimeError(
-                    f"Invalid path_regex in {sops_config} creation_rules[{idx}]: {exc}"
-                ) from exc
-
-        if filename_regex is not None and filename_regex != "":
-            if not isinstance(filename_regex, str):
-                raise RuntimeError(
-                    f"{sops_config} creation_rules[{idx}].filename_regex must be a string."
-                )
-            try:
-                if not re.search(filename_regex, state_name):
-                    continue
-            except re.error as exc:
-                raise RuntimeError(
-                    f"Invalid filename_regex in {sops_config} creation_rules[{idx}]: {exc}"
-                ) from exc
+        if not isinstance(path_regex, str):
+            raise RuntimeError(
+                f"{sops_config} creation_rules[{idx}].path_regex must be a string."
+            )
+        try:
+            if not re.search(path_regex, state_path):
+                continue
+        except re.error as exc:
+            raise RuntimeError(
+                f"Invalid path_regex in {sops_config} creation_rules[{idx}]: {exc}"
+            ) from exc
 
         return idx, rule
 
@@ -184,6 +188,32 @@ def get_age_recipients(repo_root: Path, state_path: str) -> list[str]:
     return sorted(recipients)
 
 
+def _extract_incoming_wrapped_b64(incoming: object) -> str | None:
+    if incoming is None or (isinstance(incoming, dict) and incoming == {"external_data": None}):
+        return None
+
+    if not isinstance(incoming, dict) or set(incoming.keys()) != {"external_data"}:
+        raise RuntimeError(
+            "Malformed OpenTofu external_data payload: expected null or "
+            "{'external_data': {'age': '<non-empty base64>'}}."
+        )
+
+    ext_data = incoming["external_data"]
+    if not isinstance(ext_data, dict):
+        raise RuntimeError(
+            "Malformed OpenTofu external_data payload: expected null or "
+            "{'external_data': {'age': '<non-empty base64>'}}."
+        )
+
+    wrapped = ext_data.get("age")
+    if not isinstance(wrapped, str) or not wrapped.strip():
+        raise RuntimeError(
+            "Malformed OpenTofu external_data payload: expected null or "
+            "{'external_data': {'age': '<non-empty base64>'}}."
+        )
+    return wrapped
+
+
 def wrap_key(raw_key: bytes, recipients: list[str]) -> str:
     cmd = ["age"]
     for recipient in recipients:
@@ -193,6 +223,8 @@ def wrap_key(raw_key: bytes, recipients: list[str]) -> str:
 
 
 def unwrap_key(wrapped_b64: str, key_file: Path) -> bytes:
+    if not isinstance(wrapped_b64, str) or not wrapped_b64.strip():
+        raise RuntimeError("Wrapped state DEK must be a non-empty base64 string.")
     if not key_file.is_file():
         raise RuntimeError(f"age private key not found at {key_file}")
     wrapped_bytes = base64.b64decode(wrapped_b64, validate=True)
@@ -213,14 +245,13 @@ def main() -> int:
     sys.stdout.write(json.dumps({"magic": "OpenTofu-External-Key-Provider", "version": 1}) + "\n")
     sys.stdout.flush()
 
-    # 2. Read input payload from OpenTofu: {"external_data": null | {...}}
+    # 2. Read input payload from OpenTofu: null | {"external_data": null | {"age": "..."}}
     raw_request = sys.stdin.readline()
     if not raw_request:
         return 0
 
     incoming = json.loads(raw_request)
-    ext_data = incoming.get("external_data") if isinstance(incoming, dict) else None
-    incoming_wrapped_b64 = ext_data.get("age") if isinstance(ext_data, dict) else None
+    incoming_wrapped_b64 = _extract_incoming_wrapped_b64(incoming)
 
     # Always mint a fresh DEK wrapped exclusively for the selected .sops.yaml
     # recipient(s) so key rotation works safely on both fresh and existing state.
@@ -230,7 +261,7 @@ def main() -> int:
     # 1. Unwrap any existing state metadata FIRST so a negative rotation check
     #    with an old key fails unambiguously on existing state decryption rather
     #    than masking an unrotated state file behind the .sops.yaml self-check.
-    if incoming_wrapped_b64:
+    if incoming_wrapped_b64 is not None:
         try:
             decryption_key = unwrap_key(incoming_wrapped_b64, key_file)
         except Exception as exc:

@@ -191,7 +191,7 @@ class KeyProviderRecipientTests(unittest.TestCase):
         for recipient in recipients:
             self.assertTrue(recipient.startswith("age1pq1"), recipient)
 
-    def test_filename_regex_rule_does_not_act_as_catch_all(self) -> None:
+    def test_rejects_filename_regex_in_sops_yaml(self) -> None:
         mod = load_key_provider_module()
         sops_key = "age1" + "m" * 58
         with tempfile.TemporaryDirectory() as tmp:
@@ -200,8 +200,72 @@ class KeyProviderRecipientTests(unittest.TestCase):
                 f"creation_rules:\n  - filename_regex: .*\\.sops\\.yaml$\n    age: '{sops_key}'\n",
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(RuntimeError, "matches OpenTofu state path"):
+            with self.assertRaisesRegex(RuntimeError, "unsupported filename_regex"):
                 mod.get_age_recipients(root, TEST_STATE_PATH)
+
+    def test_parses_comma_newline_separated_age_recipients_and_rejects_commaless_or_empty_segments(
+        self,
+    ) -> None:
+        mod = load_key_provider_module()
+        first = "age1" + "a" * 58
+        second = "age1pq1" + "q" * 120
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - age: >-\n      {first},\n      {second}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(mod.get_age_recipients(root, TEST_STATE_PATH), sorted([first, second]))
+
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - age: >-\n      {first}\n      {second}\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "Invalid age recipient"):
+                mod.get_age_recipients(root, TEST_STATE_PATH)
+
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - age: '{first}, '\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "Empty age recipient segment"):
+                mod.get_age_recipients(root, TEST_STATE_PATH)
+
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - age:\n      - '{first}'\n      - ''\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "Empty age recipient entry"):
+                mod.get_age_recipients(root, TEST_STATE_PATH)
+
+    def test_sops_age_key_file_takes_precedence_over_xdg_config_home_and_ignores_blank_env(
+        self,
+    ) -> None:
+        mod = load_key_provider_module()
+        old_sops = os.environ.pop("SOPS_AGE_KEY_FILE", None)
+        old_xdg = os.environ.pop("XDG_CONFIG_HOME", None)
+        try:
+            os.environ["XDG_CONFIG_HOME"] = "/nonexistent"
+            os.environ["SOPS_AGE_KEY_FILE"] = "/custom/keys.txt"
+            self.assertEqual(mod.get_age_key_file(), Path("/custom/keys.txt"))
+
+            os.environ["SOPS_AGE_KEY_FILE"] = "   "
+            self.assertEqual(mod.get_age_key_file(), Path("/nonexistent/sops/age/keys.txt"))
+
+            os.environ["XDG_CONFIG_HOME"] = "   "
+            self.assertEqual(
+                mod.get_age_key_file(), Path.home() / ".config" / "sops" / "age" / "keys.txt"
+            )
+        finally:
+            if old_sops is None:
+                os.environ.pop("SOPS_AGE_KEY_FILE", None)
+            else:
+                os.environ["SOPS_AGE_KEY_FILE"] = old_sops
+            if old_xdg is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = old_xdg
 
     def test_get_age_key_file_respects_xdg_config_home(self) -> None:
         mod = load_key_provider_module()
@@ -256,6 +320,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 invoke_provider(copied_script, None, key_file, cwd=module_dir)
             self.assertIn("Required .sops.yaml not found", ctx.exception.stderr)
+            self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
 
     def test_provider_fails_closed_when_working_directory_is_outside_repo(self) -> None:
         """Invoking the provider from outside the repository must fail closed
@@ -283,6 +348,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 invoke_provider(copied_script, None, key_file, cwd=outside)
             self.assertIn("outside repository root", ctx.exception.stderr)
+            self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
 
     def test_provider_fails_closed_when_working_directory_is_repo_root(self) -> None:
         """Invoking the provider from the repository root must fail closed
@@ -309,6 +375,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 invoke_provider(copied_script, None, key_file, cwd=root)
             self.assertIn("repository root", ctx.exception.stderr)
+            self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
 
     def test_multi_rule_isolation_prevents_unrelated_rule_key_from_decrypting_state(self) -> None:
         """When multiple rules exist, an unrelated rule's key must not be able to
@@ -357,6 +424,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
                     copied_script, {"external_data": {"age": wrapped}}, key_other, cwd=module_dir
                 )
             self.assertIn("Cannot decrypt existing state DEK", ctx.exception.stderr)
+            self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
 
     def test_multi_rule_resolves_state_path_from_invoking_root_module(self) -> None:
         """Invoking the provider from a root module inside the repo must match
@@ -404,6 +472,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
                     copied_script, {"external_data": {"age": wrapped}}, key_proxmox, cwd=gcp_dir
                 )
             self.assertIn("Cannot decrypt existing state DEK", ctx.exception.stderr)
+            self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
 
     def test_rotation_from_classic_x25519_to_post_quantum_on_existing_metadata(self) -> None:
         """Supplying old metadata after changing .sops.yaml must return the old DEK
@@ -487,6 +556,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
                     copied_script, {"external_data": {"age": new_wrapped}}, key_old, cwd=module_dir
                 )
             self.assertIn("Cannot decrypt existing state DEK", ctx.exception.stderr)
+            self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
 
             # 5. Confirm an unrotated state (old_wrapped) fails distinctly on the
             #    NEWLY wrapped DEK self-check rather than falsely claiming old_wrapped
@@ -496,6 +566,7 @@ class KeyProviderProtocolTests(unittest.TestCase):
                     copied_script, {"external_data": {"age": old_wrapped}}, key_old, cwd=module_dir
                 )
             self.assertIn("cannot decrypt newly wrapped DEK", unrotated_ctx.exception.stderr)
+            self.assertEqual(len(unrotated_ctx.exception.stdout.splitlines()), 1)
 
     def test_provider_aborts_before_lockout_when_identity_cannot_decrypt_new_recipient(self) -> None:
         """If .sops.yaml names a recipient the active key file cannot decrypt,
@@ -525,6 +596,81 @@ class KeyProviderProtocolTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 invoke_provider(copied_script, None, key_local, cwd=module_dir)
             self.assertIn("cannot decrypt newly wrapped DEK", ctx.exception.stderr)
+            self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
+
+    def test_rejects_malformed_or_null_external_data_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+            module_dir = root / "automation" / "terraform" / "proxmox"
+            module_dir.mkdir(parents=True)
+
+            key_file = root / "keys.txt"
+            subprocess.run(["age-keygen", "-o", str(key_file)], check=True, capture_output=True)
+            pub_key = subprocess.run(
+                ["age-keygen", "-y", str(key_file)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - path_regex: ^automation/terraform/.*/terraform\\.tfstate$\n    age: '{pub_key}'\n",
+                encoding="utf-8",
+            )
+
+            bad_payloads: list[object] = [
+                {},
+                [],
+                {"external_data": {}},
+                {"external_data": {"age": None}},
+                {"external_data": {"age": ""}},
+                {"external_data": {"age": False}},
+                {"external_data": "corrupt"},
+            ]
+            for payload in bad_payloads:
+                with self.subTest(payload=payload):
+                    with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                        invoke_provider(copied_script, payload, key_file, cwd=module_dir)
+                    self.assertIn("Malformed OpenTofu external_data payload", ctx.exception.stderr)
+                    self.assertEqual(len(ctx.exception.stdout.splitlines()), 1)
+
+    def test_three_recipient_pq_state_wrap_and_independent_unwrap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+            module_dir = root / "automation" / "terraform" / "proxmox"
+            module_dir.mkdir(parents=True)
+
+            key_files = [root / f"key-{i}.txt" for i in range(1, 4)]
+            pub_keys: list[str] = []
+            for kf in key_files:
+                subprocess.run(["age-keygen", "-o", str(kf)], check=True, capture_output=True)
+                pub = subprocess.run(
+                    ["age-keygen", "-y", str(kf)], check=True, capture_output=True, text=True
+                ).stdout.strip()
+                self.assertTrue(pub.startswith("age1pq1"))
+                pub_keys.append(pub)
+
+            age_list = "\n".join(f"      - '{pk}'" for pk in pub_keys)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - path_regex: ^automation/terraform/.*/terraform\\.tfstate$\n    age:\n{age_list}\n",
+                encoding="utf-8",
+            )
+
+            # Workstation holds only key 1; round-trip self-check must still succeed.
+            wrapped_res = invoke_provider(copied_script, None, key_files[0], cwd=module_dir)
+            dek = wrapped_res["keys"]["encryption_key"]
+            wrapped_b64 = wrapped_res["meta"]["external_data"]["age"]
+
+            # Keys 2 and 3 must each independently unwrap the same DEK.
+            for kf in key_files[1:]:
+                unwrapped = invoke_provider(
+                    copied_script, {"external_data": {"age": wrapped_b64}}, kf, cwd=module_dir
+                )
+                self.assertEqual(unwrapped["keys"]["decryption_key"], dek)
 
 
 if __name__ == "__main__":

@@ -29,11 +29,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pattern='(^|/)(keys\.txt(\..*)?|(new|both)-keys\.txt|id_homelab.*|id_edge.*'
-          pattern+='|id_ed25519.*|id_ecdsa.*|id_rsa.*|\.env(\..*)?|.*\.tfstate(\..+)?\.backup'
+          pattern='(^|/)(keys?([-_.].*)?\.txt|.*-keys?\.txt|id_homelab.*|id_edge.*'
+          pattern+='|id_ed25519.*|id_ecdsa.*|id_rsa.*|\.env(\..*)?|.*\.env|.*\.tfstate\..+'
           pattern+='|.*-key\.json|.*credentials.*\.json|.*\.p12|.*\.pfx|.*\.vault'
-          pattern+='|.*\.pem|.*\.key|.*\.age)$'
-          forbidden="$(git ls-files | grep -E "${pattern}" | grep -vE '(^|/)\.env\.example$' || true)"
+          pattern+='|.*\.pem|.*\.key|.*\.age|crash(\..+)?\.log)$'
+          forbidden="$(git -c core.quotepath=false ls-files | LC_ALL=C grep -Ei "${pattern}" | LC_ALL=C grep -Eiv '(^|/)(\.env|.*\.env)\.example$' || true)"
           if [[ -n "${forbidden}" ]]; then
             echo "ERROR: Forbidden protected key, plaintext env, or backup state file(s) tracked in Git:" >&2
             printf '%s\n' "${forbidden}" >&2
