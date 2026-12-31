@@ -183,6 +183,49 @@ class KeyProviderRecipientTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No valid age1"):
                 mod.get_age_recipients(root, TEST_STATE_PATH)
 
+    def test_repo_sops_yaml_matches_repo_state_paths(self) -> None:
+        mod = load_key_provider_module()
+        repo_root = Path(__file__).resolve().parents[2]
+        recipients = mod.get_age_recipients(repo_root, "automation/terraform/proxmox/terraform.tfstate")
+        self.assertGreaterEqual(len(recipients), 1)
+        for recipient in recipients:
+            self.assertTrue(recipient.startswith("age1pq1"), recipient)
+
+    def test_filename_regex_rule_does_not_act_as_catch_all(self) -> None:
+        mod = load_key_provider_module()
+        sops_key = "age1" + "m" * 58
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - filename_regex: .*\\.sops\\.yaml$\n    age: '{sops_key}'\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "matches OpenTofu state path"):
+                mod.get_age_recipients(root, TEST_STATE_PATH)
+
+    def test_get_age_key_file_respects_xdg_config_home(self) -> None:
+        mod = load_key_provider_module()
+        old_sops = os.environ.pop("SOPS_AGE_KEY_FILE", None)
+        old_xdg = os.environ.get("XDG_CONFIG_HOME")
+        try:
+            os.environ["XDG_CONFIG_HOME"] = "/nonexistent"
+            self.assertEqual(mod.get_age_key_file(), Path("/nonexistent/sops/age/keys.txt"))
+        finally:
+            if old_sops is not None:
+                os.environ["SOPS_AGE_KEY_FILE"] = old_sops
+            if old_xdg is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+    def test_unwrap_key_rejects_invalid_base64(self) -> None:
+        mod = load_key_provider_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            key_file = Path(tmp) / "keys.txt"
+            key_file.write_text("dummy\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                mod.unwrap_key("not!valid!base64", key_file)
+
 
 class KeyProviderProtocolTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -309,10 +352,11 @@ class KeyProviderProtocolTests(unittest.TestCase):
             self.assertEqual(verified["keys"]["decryption_key"], result["keys"]["encryption_key"])
 
             # Unrelated rule's key CANNOT decrypt state metadata
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 invoke_provider(
                     copied_script, {"external_data": {"age": wrapped}}, key_other, cwd=module_dir
                 )
+            self.assertIn("Cannot decrypt existing state DEK", ctx.exception.stderr)
 
     def test_multi_rule_resolves_state_path_from_invoking_root_module(self) -> None:
         """Invoking the provider from a root module inside the repo must match
@@ -355,10 +399,11 @@ class KeyProviderProtocolTests(unittest.TestCase):
             )
             self.assertEqual(verified["keys"]["decryption_key"], result["keys"]["encryption_key"])
 
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 invoke_provider(
                     copied_script, {"external_data": {"age": wrapped}}, key_proxmox, cwd=gcp_dir
                 )
+            self.assertIn("Cannot decrypt existing state DEK", ctx.exception.stderr)
 
     def test_rotation_from_classic_x25519_to_post_quantum_on_existing_metadata(self) -> None:
         """Supplying old metadata after changing .sops.yaml must return the old DEK
@@ -437,10 +482,49 @@ class KeyProviderProtocolTests(unittest.TestCase):
             self.assertEqual(verified["keys"]["decryption_key"], new_dek)
 
             # 4. Resulting metadata CANNOT be decrypted with ONLY key_old
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 invoke_provider(
                     copied_script, {"external_data": {"age": new_wrapped}}, key_old, cwd=module_dir
                 )
+            self.assertIn("Cannot decrypt existing state DEK", ctx.exception.stderr)
+
+            # 5. Confirm an unrotated state (old_wrapped) fails distinctly on the
+            #    NEWLY wrapped DEK self-check rather than falsely claiming old_wrapped
+            #    could not be decrypted.
+            with self.assertRaises(subprocess.CalledProcessError) as unrotated_ctx:
+                invoke_provider(
+                    copied_script, {"external_data": {"age": old_wrapped}}, key_old, cwd=module_dir
+                )
+            self.assertIn("cannot decrypt newly wrapped DEK", unrotated_ctx.exception.stderr)
+
+    def test_provider_aborts_before_lockout_when_identity_cannot_decrypt_new_recipient(self) -> None:
+        """If .sops.yaml names a recipient the active key file cannot decrypt,
+        the round-trip self-check must fail closed before OpenTofu writes state."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts_dir = root / "scripts"
+            scripts_dir.mkdir()
+            copied_script = scripts_dir / "tofu-age-key-provider.py"
+            shutil.copy2(SCRIPT_PATH, copied_script)
+            module_dir = root / "automation" / "terraform" / "proxmox"
+            module_dir.mkdir(parents=True)
+
+            key_local = root / "key-local.txt"
+            key_other = root / "key-other.txt"
+            subprocess.run(["age-keygen", "-o", str(key_local)], check=True, capture_output=True)
+            subprocess.run(["age-keygen", "-o", str(key_other)], check=True, capture_output=True)
+            pub_other = subprocess.run(
+                ["age-keygen", "-y", str(key_other)], check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            (root / ".sops.yaml").write_text(
+                f"creation_rules:\n  - path_regex: ^automation/terraform/.*/terraform\\.tfstate$\n    age: '{pub_other}'\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                invoke_provider(copied_script, None, key_local, cwd=module_dir)
+            self.assertIn("cannot decrypt newly wrapped DEK", ctx.exception.stderr)
 
 
 if __name__ == "__main__":

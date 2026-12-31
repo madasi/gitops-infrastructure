@@ -3,17 +3,22 @@
 
 Protocol spec: https://opentofu.org/docs/language/state/encryption/#external
 
-Recipient selection policy (fail closed):
+Recipient selection & safety policy (fail closed):
 - Reads `.sops.yaml` strictly as YAML using PyYAML (comments ignored).
 - Never falls back to deriving recipients from local private keys in `keys.txt`.
+- Respects `SOPS_AGE_KEY_FILE` and `XDG_CONFIG_HOME` (so `XDG_CONFIG_HOME=/nonexistent`
+  prevents silent fallback to `~/.config/sops/age/keys.txt`).
 - Rejects `key_groups` and `shamir_threshold` because `age -r` cannot enforce
   SOPS threshold cryptography.
 - Requires invocation from an OpenTofu module directory inside the repository
   (fails closed if run from outside the repository or from the repository root).
-- Selects only the first `creation_rules` entry whose `path_regex` matches the
-  invoking OpenTofu module's relative `terraform.tfstate` path (or an explicit
-  catch-all rule without `path_regex`), regardless of rule count, and fails
-  closed if none match.
+- Selects only the first `creation_rules` entry whose `path_regex` (or
+  `filename_regex`) matches the invoking module's relative `terraform.tfstate`
+  path (or an explicit catch-all rule without path/filename regex), regardless
+  of rule count, and fails closed if none match.
+- Performs a mandatory round-trip unwrap self-check on the newly wrapped DEK
+  using the active identity file before responding, preventing silent lockout
+  from a typoed or mismatched `.sops.yaml` recipient.
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ except ImportError as exc:
         "PyYAML is required by scripts/tofu-age-key-provider.py to parse .sops.yaml safely. "
         "Install it for the python3 interpreter OpenTofu invokes via "
         "'python3 -m pip install -r requirements-ci-yaml.txt' or your OS package manager "
-        "(for example, python3-yaml / python-yaml)."
+        "(for example, python-yaml / python3-yaml)."
     ) from exc
 
 # Matches both classic X25519 (62-char) and post-quantum (age1pq1...) recipients.
@@ -44,6 +49,9 @@ def get_age_key_file() -> Path:
     env_path = os.environ.get("SOPS_AGE_KEY_FILE")
     if env_path:
         return Path(env_path).expanduser()
+    xdg_config = os.environ.get("XDG_CONFIG_HOME")
+    if xdg_config:
+        return Path(xdg_config).expanduser() / "sops" / "age" / "keys.txt"
     return Path.home() / ".config" / "sops" / "age" / "keys.txt"
 
 
@@ -76,23 +84,42 @@ def _select_state_rule(
         if not isinstance(rule, dict):
             raise RuntimeError(f"{sops_config} creation_rules[{idx}] must be a mapping.")
 
-    # Always match the target OpenTofu state path in SOPS first-match order
-    # regardless of rule count; never merge unrelated rules or bypass path_regex.
+    state_name = Path(state_path).name
     for idx, rule in enumerate(creation_rules):
         path_regex = rule.get("path_regex")
-        if path_regex is None or path_regex == "":
+        filename_regex = rule.get("filename_regex")
+        if (path_regex is None or path_regex == "") and (
+            filename_regex is None or filename_regex == ""
+        ):
             return idx, rule
-        if not isinstance(path_regex, str):
-            raise RuntimeError(
-                f"{sops_config} creation_rules[{idx}].path_regex must be a string."
-            )
-        try:
-            if re.search(path_regex, state_path):
-                return idx, rule
-        except re.error as exc:
-            raise RuntimeError(
-                f"Invalid path_regex in {sops_config} creation_rules[{idx}]: {exc}"
-            ) from exc
+
+        if path_regex is not None and path_regex != "":
+            if not isinstance(path_regex, str):
+                raise RuntimeError(
+                    f"{sops_config} creation_rules[{idx}].path_regex must be a string."
+                )
+            try:
+                if not re.search(path_regex, state_path):
+                    continue
+            except re.error as exc:
+                raise RuntimeError(
+                    f"Invalid path_regex in {sops_config} creation_rules[{idx}]: {exc}"
+                ) from exc
+
+        if filename_regex is not None and filename_regex != "":
+            if not isinstance(filename_regex, str):
+                raise RuntimeError(
+                    f"{sops_config} creation_rules[{idx}].filename_regex must be a string."
+                )
+            try:
+                if not re.search(filename_regex, state_name):
+                    continue
+            except re.error as exc:
+                raise RuntimeError(
+                    f"Invalid filename_regex in {sops_config} creation_rules[{idx}]: {exc}"
+                ) from exc
+
+        return idx, rule
 
     raise RuntimeError(
         f"No creation_rules entry in {sops_config} matches OpenTofu state path "
@@ -168,7 +195,7 @@ def wrap_key(raw_key: bytes, recipients: list[str]) -> str:
 def unwrap_key(wrapped_b64: str, key_file: Path) -> bytes:
     if not key_file.is_file():
         raise RuntimeError(f"age private key not found at {key_file}")
-    wrapped_bytes = base64.b64decode(wrapped_b64)
+    wrapped_bytes = base64.b64decode(wrapped_b64, validate=True)
     dec = subprocess.run(
         ["age", "-d", "-i", str(key_file)],
         input=wrapped_bytes,
@@ -199,12 +226,33 @@ def main() -> int:
     # recipient(s) so key rotation works safely on both fresh and existing state.
     encryption_key = os.urandom(32)
     recipients = get_age_recipients(repo_root, state_path=_resolve_state_path(repo_root))
-    new_wrapped_b64 = wrap_key(encryption_key, recipients)
 
+    # 1. Unwrap any existing state metadata FIRST so a negative rotation check
+    #    with an old key fails unambiguously on existing state decryption rather
+    #    than masking an unrotated state file behind the .sops.yaml self-check.
     if incoming_wrapped_b64:
-        decryption_key = unwrap_key(incoming_wrapped_b64, key_file)
+        try:
+            decryption_key = unwrap_key(incoming_wrapped_b64, key_file)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Cannot decrypt existing state DEK with identity {key_file} ({exc})."
+            ) from exc
     else:
         decryption_key = encryption_key
+
+    # 2. Wrap the new DEK and perform a mandatory round-trip self-check before
+    #    OpenTofu writes state, preventing silent lockout from a typoed or
+    #    mismatched .sops.yaml recipient.
+    new_wrapped_b64 = wrap_key(encryption_key, recipients)
+    try:
+        verified_new_key = unwrap_key(new_wrapped_b64, key_file)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Refusing to return wrapped state DEK: cannot decrypt newly wrapped DEK "
+            f"for .sops.yaml recipient(s) with identity {key_file} ({exc})."
+        ) from exc
+    if verified_new_key != encryption_key:
+        raise RuntimeError("Round-trip DEK verification failed: decrypted bytes mismatch.")
 
     response = {
         "keys": {

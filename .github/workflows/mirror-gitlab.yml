@@ -2,11 +2,10 @@
 name: Mirror to GitLab
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - "*"
+  workflow_run:
+    workflows: ["Infrastructure Validation"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -21,18 +20,27 @@ jobs:
     name: Fast-Forward Mirror to GitLab
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
     steps:
-      - name: Checkout full history
+      # Pin checkout to the exact commit SHA validated by Infrastructure Validation
+      # (prevents TOCTOU race pushing a newer unvalidated main commit).
+      - name: Checkout validated main commit with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || 'main' }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Push main and tags to GitLab
+      # --follow-tags pushes only annotated tags reachable from the validated
+      # main commit (never unvalidated tags pointing to feature branches).
+      - name: Push validated main commit and reachable tags to GitLab
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_MIRROR_TOKEN }}
           GITLAB_URL: ${{ secrets.GITLAB_REPO_URL }}
         run: |
           set -euo pipefail
+          # shellcheck disable=SC2016
           git config --local credential.helper '!f() { echo "username=oauth2"; echo "password=${GITLAB_TOKEN}"; }; f'
           git push --follow-tags "${GITLAB_URL}" HEAD:refs/heads/main

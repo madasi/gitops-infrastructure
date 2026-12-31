@@ -1,7 +1,7 @@
 # ADR 0006: Multi-Remote Git Synchronization
 
 **Date:** 2026-11-08
-**Updated:** 2026-12-25 (Phase 1 dual push URLs retired; automated GitHub-to-GitLab mirroring active; Forgejo pull-mirror clarified)
+**Updated:** 2026-12-30 (Phase 1 dual push URLs retired; GitLab mirroring gated on `Infrastructure Validation` via `workflow_run`; Forgejo pull-mirror clarified)
 **Status:** Accepted
 
 ## Context
@@ -12,7 +12,7 @@ GitHub (`origin`) is the single canonical source of truth. Bidirectional mirrori
 
 * **Phase 1 (Bootstrap, Retired):** During initial setup, local Git clones used multiple push URLs under `origin` to push to GitHub and GitLab together. This approach has been retired so local pushes target GitHub `origin` exclusively (with an optional separate `gitlab` remote kept only for explicit manual fallback).
 * **Phase 2 (Active for GitLab; Planned for Forgejo):**
-  * **GitHub to GitLab (Active):** Automated via [`.github/workflows/mirror-gitlab.yml`](../../.github/workflows/mirror-gitlab.yml) on pushes to `main` or tags (plus `workflow_dispatch`). Because GitLab's free tier does not include pull mirroring from GitHub, the GitHub Actions workflow uses plain `git` (`git push --follow-tags "${GITLAB_URL}" HEAD:refs/heads/main` with a scoped `GITLAB_MIRROR_TOKEN` secret and `concurrency` serialization) to fast-forward GitLab `main` one-way along with any missing annotated tags reachable from `HEAD`. Lightweight tags are not pushed by `--follow-tags`, and tagging a historical commit behind `main` will fail fast-forward validation safely rather than overwriting GitLab `main`.
+  * **GitHub to GitLab (Active):** Automated via [`.github/workflows/mirror-gitlab.yml`](../../.github/workflows/mirror-gitlab.yml), triggered by `workflow_run` only after `Infrastructure Validation` completes with `success` on `main` (plus `workflow_dispatch` for manual runs). Because GitLab's free tier does not include pull mirroring from GitHub, the GitHub Actions workflow checks out the exact validated commit SHA (`github.event.workflow_run.head_sha` on `workflow_run` events, preventing races with newer unvalidated commits) and uses plain `git` (`git push --follow-tags "${GITLAB_URL}" HEAD:refs/heads/main` with a scoped `GITLAB_MIRROR_TOKEN` secret and `concurrency` serialization) to fast-forward GitLab `main` one-way along with any missing annotated tags reachable from `HEAD`. Lightweight tags are not pushed by `--follow-tags`, and tagging a historical commit behind `main` will fail fast-forward validation safely rather than overwriting GitLab `main`.
   * **GitHub to Internal Forgejo (Planned):** Once internal Forgejo is deployed on the homelab LAN, Forgejo will **pull-mirror from GitHub** on a schedule rather than receiving pushes from GitHub Actions, because GitHub-hosted runners cannot reach the private LAN and residential inbound ports remain closed ([ADR 0001](0001-network-topology-ingress-and-external-exposure.md)).
 
 ## Consequences
