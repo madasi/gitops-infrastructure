@@ -6,3 +6,167 @@
     docker_engine_start_service: false
   roles:
     - role: docker_engine
+  tasks:
+    - name: Ensure openssl, ca-certificates, and tar are installed for mock MaxMind HTTPS server
+      ansible.builtin.dnf:
+        name:
+          - openssl
+          - ca-certificates
+          - tar
+          - gzip
+        state: present
+
+    - name: Generate self-signed TLS certificate for 127.0.0.1 mock MaxMind server
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:2048
+          - -nodes
+          - -keyout
+          - /etc/pki/tls/private/mock-maxmind.key
+          - -out
+          - /etc/pki/ca-trust/source/anchors/mock-maxmind.crt
+          - -days
+          - "1"
+          - -subj
+          - /CN=127.0.0.1
+          - -addext
+          - subjectAltName=IP:127.0.0.1,DNS:localhost
+      args:
+        creates: /etc/pki/ca-trust/source/anchors/mock-maxmind.crt
+
+    - name: Restrict permissions on mock MaxMind TLS private key
+      ansible.builtin.file:
+        path: /etc/pki/tls/private/mock-maxmind.key
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Trust synthetic mock MaxMind certificate in EL 10 CA store
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/update-ca-trust
+          - extract
+      changed_when: false
+
+    - name: Build deterministic mock GeoLite2-Country archive and SHA-256 digest
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import hashlib, io, os, tarfile
+            os.makedirs("/usr/local/share/mock-maxmind", exist_ok=True)
+            payload = b"MOLECULE_MOCK_MMDB_GEOLITE2_COUNTRY_DATA_0123456789"
+            tar_path = "/usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz"
+            with tarfile.open(tar_path, "w:gz") as tf:
+                info = tarfile.TarInfo(name="GeoLite2-Country_20261230/GeoLite2-Country.mmdb")
+                info.size = len(payload)
+                info.mode = 0o644
+                tf.addfile(info, io.BytesIO(payload))
+            with open(tar_path, "rb") as fh:
+                digest = hashlib.sha256(fh.read()).hexdigest()
+            with open(tar_path + ".sha256", "w") as out:
+                out.write(f"{digest}  GeoLite2-Country.tar.gz\n")
+      args:
+        creates: /usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz.sha256
+
+    - name: Deploy lightweight HTTPS mock MaxMind download server on 127.0.0.1:18444
+      ansible.builtin.copy:
+        dest: /usr/local/bin/mock-maxmind-server.py
+        owner: root
+        group: root
+        mode: '0755'
+        content: |
+          #!/usr/bin/env python3
+          import base64
+          import ssl
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          from urllib.parse import parse_qs, urlparse
+
+          EXPECTED_AUTH = base64.b64encode(
+              b"molecule-maxmind-acct:molecule-test-maxmind-license-key-012345"
+          ).decode("ascii")
+          TAR_PATH = "/usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz"
+          SHA_PATH = "/usr/local/share/mock-maxmind/GeoLite2-Country.tar.gz.sha256"
+
+          class Handler(BaseHTTPRequestHandler):
+              def log_message(self, format, *args):
+                  return
+
+              def do_GET(self):
+                  auth = self.headers.get("Authorization", "")
+                  if auth != f"Basic {EXPECTED_AUTH}":
+                      self.send_response(401)
+                      self.send_header("WWW-Authenticate", 'Basic realm="mock-maxmind"')
+                      self.end_headers()
+                      return
+
+                  parsed = urlparse(self.path)
+                  suffix = parse_qs(parsed.query).get("suffix", [""])[0]
+                  if parsed.path != "/geoip/databases/GeoLite2-Country/download":
+                      self.send_response(404)
+                      self.end_headers()
+                      return
+
+                  if suffix == "tar.gz.sha256":
+                      target, ctype = SHA_PATH, "text/plain"
+                  elif suffix == "tar.gz":
+                      target, ctype = TAR_PATH, "application/gzip"
+                  else:
+                      self.send_response(400)
+                      self.end_headers()
+                      return
+
+                  with open(target, "rb") as fh:
+                      payload = fh.read()
+                  self.send_response(200)
+                  self.send_header("Content-Type", ctype)
+                  self.send_header("Content-Length", str(len(payload)))
+                  self.end_headers()
+                  self.wfile.write(payload)
+
+          if __name__ == "__main__":
+              server = HTTPServer(("127.0.0.1", 18444), Handler)
+              ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+              ctx.load_cert_chain(
+                  certfile="/etc/pki/ca-trust/source/anchors/mock-maxmind.crt",
+                  keyfile="/etc/pki/tls/private/mock-maxmind.key",
+              )
+              server.socket = ctx.wrap_socket(server.socket, server_side=True)
+              server.serve_forever()
+
+    - name: Install systemd unit for mock MaxMind HTTPS server
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/mock-maxmind.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Synthetic MaxMind GeoLite2 HTTPS server for Molecule tests
+          After=network.target
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/bin/python3 /usr/local/bin/mock-maxmind-server.py
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Start mock MaxMind HTTPS server
+      ansible.builtin.systemd_service:
+        name: mock-maxmind.service
+        daemon_reload: true
+        enabled: true
+        state: started
+
+    - name: Wait for mock MaxMind HTTPS server to accept connections
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 18444
+        timeout: 15

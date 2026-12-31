@@ -22,6 +22,9 @@ services:
         max-file: {{ pangolin_server_log_max_file | string | to_json }}
     volumes:
       - "./config/pangolin:/app/config{{ rw_suffix }}"
+{% if pangolin_server_geoip_enabled | bool %}
+      - "./config/geoip:/geoip{{ ro_suffix }}"
+{% endif %}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/"]
       interval: "10s"
@@ -99,10 +102,10 @@ services:
       - "./config/letsencrypt:/letsencrypt{{ rw_suffix }}"
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping", "--configFile=/etc/traefik/traefik_config.yml"]
-      interval: "15s"
-      timeout: "5s"
-      retries: 3
-      start_period: "10s"
+      interval: {{ pangolin_server_traefik_healthcheck_interval | to_json }}
+      timeout: {{ pangolin_server_traefik_healthcheck_timeout | to_json }}
+      retries: {{ pangolin_server_traefik_healthcheck_retries | int }}
+      start_period: {{ pangolin_server_traefik_healthcheck_start_period | to_json }}
 
 networks:
   default:

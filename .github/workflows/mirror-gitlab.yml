@@ -2,11 +2,10 @@
 name: Mirror to GitLab
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - "*"
+  workflow_run:
+    workflows: ["Infrastructure Validation"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -21,18 +20,42 @@ jobs:
     name: Fast-Forward Mirror to GitLab
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      )
     steps:
-      - name: Checkout full history
+      # Pin checkout to the exact commit SHA validated by Infrastructure Validation
+      # (prevents TOCTOU race pushing a newer unvalidated main commit).
+      - name: Checkout validated main commit with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || 'main' }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Push main and tags to GitLab
+      # --follow-tags pushes only annotated tags reachable from the validated
+      # main commit (never unvalidated tags pointing to feature branches).
+      - name: Push validated main commit and reachable tags to GitLab
+        shell: bash
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_MIRROR_TOKEN }}
           GITLAB_URL: ${{ secrets.GITLAB_REPO_URL }}
         run: |
           set -euo pipefail
+          if [[ -z "${GITLAB_TOKEN}" ]]; then
+            echo "ERROR: GITLAB_MIRROR_TOKEN secret is empty." >&2
+            exit 1
+          fi
+          if [[ "${GITLAB_URL}" != https://* ]]; then
+            echo "ERROR: GITLAB_REPO_URL secret must start with https://." >&2
+            exit 1
+          fi
+          # shellcheck disable=SC2016
           git config --local credential.helper '!f() { echo "username=oauth2"; echo "password=${GITLAB_TOKEN}"; }; f'
           git push --follow-tags "${GITLAB_URL}" HEAD:refs/heads/main

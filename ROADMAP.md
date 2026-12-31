@@ -9,11 +9,11 @@ Establish the core virtualization platform, secure the network perimeter, and im
 - [x] Architectural documentation (ADRs 0000 through 0014) and automation privilege traceability matrix (`docs/architecture/access-and-privilege-matrix.md`).
 - [x] Initial bare-metal Proxmox VE 9.x (Debian 13 `trixie`) hypervisor baseline, deb822 no-subscription APT repos, and Tailscale OOB mesh on `pve-dell01`.
 - [x] SOPS + `age` two-file secret management (`secrets.sops.yaml` vs. `generated.sops.yaml`), client-side AES-GCM encrypted OpenTofu state, and least-privilege `--privsep 1` Proxmox API provisioning.
-- [x] Modular Ansible capability roles (`admin_access`, `proxmox_host`, `technitium_dns`, `dns_records`, `tailscale`, `proxmox_tofu_user`, `edge_host`, `docker_engine`, `pangolin_server`) validated by Docker Molecule suites behind a single merge-blocking CI gate (`Required CI Checks Passed`).
+- [x] Modular Ansible capability roles (`admin_access`, `proxmox_host`, `technitium_dns`, `dns_records`, `tailscale`, `proxmox_tofu_user`, `edge_host`, `docker_engine`, `pangolin_server`, `pangolin_client`) validated by Docker Molecule suites behind a single merge-blocking CI gate (`Required CI Checks Passed`).
 - [ ] Provision remaining standalone Proxmox VE 9.x hypervisors (`pve-acer`, `pve-dell02`), harden via Ansible, enroll in Tailscale OOB mesh (verifying Tailscale SSH ACL rules for `tag:server` on each added node), and mint scoped OpenTofu tokens.
 - [x] Migrate `dns-primary` LXC to OpenTofu-managed Debian 13 (`trixie`) template ownership (`proxmox_download_file`) and verify `inside.madasi.com` DNS automation (ADR 0013; live VMID `153` rebuilt on Debian 13 with steady-state `tofu plan` reporting no changes).
 - [ ] Cut over residential DHCP clients from the AT&T BGW620 gateway to Technitium DNS/DHCP (ADR 0013).
-- [ ] Provision dedicated `pangolin-client` LXC (`192.168.1.46`, VMID `146` provisioned on `pve-dell01`; Pangolin CLI site connector pending) for outbound WireGuard tunneling to the GCP Pangolin gateway (ADR 0013).
+- [x] Provision dedicated `pangolin-client` LXC (`192.168.1.46`, VMID `146` on `pve-dell01`; hardened `pangolin_client` role with checksum-pinned `fosrl/cli` `0.25.0`, outbound WireGuard tunnel active to the GCP Pangolin gateway; ADR 0013).
 - [ ] Build standardized Rocky Linux 10 cloud-init VM templates (ADR 0011, `cpu.type = "host"` for `x86-64-v3`) and provision `k8s-cp01`, `k8s-node01`, `k8s-node02`, and isolated `docker-01` via OpenTofu (ADR 0012).
 - [ ] Bootstrap 3-node `kubeadm` cluster (keeping `k8s-cp01` tainted), select a `NetworkPolicy`-capable CNI via ADR (Calico vs. Cilium), evaluate Gateway API vs. `ingress-nginx`, and bootstrap Argo CD with in-cluster `helm-secrets-age-key` SOPS decryption (ADR 0014).
 

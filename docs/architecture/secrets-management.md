@@ -37,7 +37,7 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
 ### OpenTofu (`automation/terraform/`)
 * Sensitive provider credentials are read at runtime via the `carlpett/sops` provider from the encrypted SOPS files in `automation/ansible/inventory/group_vars/all/`.
 * OpenTofu state (`terraform.tfstate`) uses native client-side state encryption (`encryption {}` block in `providers.tf`) wired to `scripts/tofu-age-key-provider.py`, which wraps and unwraps OpenTofu's 32-byte data encryption key (DEK) using `.sops.yaml` public recipient(s) and `~/.config/sops/age/keys.txt`.
-  * **Strict recipient policy (fail closed):** `scripts/tofu-age-key-provider.py` parses `.sops.yaml` with `PyYAML` (ignoring comments), never falls back to local private keys, rejects `key_groups`/`shamir_threshold` rules (which `age -r` cannot enforce), requires invocation from an OpenTofu module directory inside the repository (failing closed if run from outside the repo or the repo root), and always selects the first `creation_rules` entry whose `path_regex` matches that module's relative `terraform.tfstate` path (or an explicit catch-all rule without `path_regex`), failing closed if none match.
+  * **Strict recipient policy (fail closed):** `scripts/tofu-age-key-provider.py` parses `.sops.yaml` with `PyYAML` (ignoring comments), never falls back to local private keys, respects `SOPS_AGE_KEY_FILE` and `XDG_CONFIG_HOME` (so `XDG_CONFIG_HOME=/nonexistent` prevents silent fallback to `~/.config/sops/age/keys.txt`), rejects unsupported `filename_regex` (ignored by SOPS v3, which treats it as a catch-all), requires comma-separated strings or YAML lists for `age` recipients matching SOPS v3, rejects `key_groups`/`shamir_threshold` rules (which `age -r` cannot enforce), requires invocation from an OpenTofu module directory inside the repository (failing closed if run from outside the repo or the repo root), rejects malformed or null `external_data` payloads, and always selects the first `creation_rules` entry whose `path_regex` matches that module's relative `terraform.tfstate` path (or an explicit catch-all rule without `path_regex`), failing closed if none match. When decrypting existing state, it unwraps the existing DEK first (strict base64 validation) so rotation failures are unambiguous, then wraps the fresh DEK and performs a mandatory round-trip unwrap self-check against the active identity file before returning, preventing silent lockout from typoed or mismatched `.sops.yaml` recipients. CI also validates `.sops.yaml`, strict `sops:` metadata allowlists, and encrypted `*.tfstate` envelopes.
   * **Local runtime prerequisites:** The `python3` interpreter on `PATH` invoked by OpenTofu must have `PyYAML` installed (`python3 -m pip install -r requirements-ci-yaml.txt` or your OS `python3-yaml` / `python-yaml` package), alongside the `age` binary on `PATH`.
 * Encrypted `terraform.tfstate` files are tracked in Git so state syncs across operator workstations, while `*.tfstate.*` backup files remain ignored via `.gitignore`.
 
@@ -69,16 +69,21 @@ Encryption rules are enforced by `.sops.yaml` at the repository root:
    cat ~/.config/sops/age/keys-new.txt >> ~/.config/sops/age/keys.txt
    chmod 600 ~/.config/sops/age/keys.txt
    ```
-3. **Update `.sops.yaml` to the new public recipient:** On a feature branch (`chore/rotate-age-key`), replace the old `age1...` public key in `.sops.yaml` (for both the `*.sops.yaml` and `terraform.tfstate` creation rules) with the new public key.
-4. **Re-encrypt all SOPS files:** Run `sops updatekeys` on every `*.sops.yaml` file in the repository. SOPS decrypts using the old private key in `keys.txt` and re-encrypts exclusively for the new recipient in `.sops.yaml`:
+3. **Update `.sops.yaml` to the new public recipient(s):** On a feature branch (`chore/rotate-age-key`), update `.sops.yaml` (for both the `*.sops.yaml` and `terraform.tfstate` creation rules) with the new comma-separated `age1pq1...` recipient list.
+4. **Rotate data keys and recipients on all SOPS files (`sops rotate -i`, not `sops updatekeys`):** Use `sops rotate -i --add-age <new_pub> --rm-age <old_pub>` on every `*.sops.yaml` file in the repository. Unlike `sops updatekeys` (which only re-wraps the *existing* AES-256 data key, leaving future edits decryptable by anyone holding the retired `age` key plus any historical Git commit), `sops rotate -i` mints a **brand-new AES-256 data key** and re-encrypts every value exclusively for the new recipient(s):
    ```bash
-   sops updatekeys -y automation/ansible/inventory/group_vars/all/secrets.sops.yaml
-   sops updatekeys -y automation/ansible/inventory/group_vars/all/generated.sops.yaml
+   env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" \
+     sops rotate -i --add-age "<new_pub>" --rm-age "<old_pub>" \
+     automation/ansible/inventory/group_vars/all/secrets.sops.yaml
+   env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" \
+     sops rotate -i --add-age "<new_pub>" --rm-age "<old_pub>" \
+     automation/ansible/inventory/group_vars/all/generated.sops.yaml
    ```
-5. **Re-encrypt OpenTofu state:** Run `tofu refresh` inside `automation/terraform/proxmox/`. OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key in `keys.txt` and mints a fresh DEK wrapped exclusively for the new recipient in `.sops.yaml`:
+   *(Reserve `sops updatekeys` strictly for non-security recipient additions where no old key is being retired or compromised.)*
+5. **Re-encrypt OpenTofu state:** Run `tofu apply -refresh-only` inside `automation/terraform/proxmox/`. OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key, mints a fresh random 32-byte DEK wrapped exclusively for the recipient(s) in `.sops.yaml`, runs its mandatory round-trip decrypt self-check, and rewrites `terraform.tfstate`:
    ```bash
    cd automation/terraform/proxmox
-   tofu refresh
+   tofu apply -refresh-only
    ```
 6. **Verify before merging or retiring the old key:** Isolate SOPS from the default `~/.config/sops/age/keys.txt` file (which still holds both keys during transition) by overriding `XDG_CONFIG_HOME` alongside `SOPS_AGE_KEY_FILE`. Without `XDG_CONFIG_HOME=/nonexistent`, `sops` still reads `~/.config/sops/age/keys.txt` as a fallback even when `SOPS_AGE_KEY_FILE` is set, which can mask a failed re-encryption.
    ```bash

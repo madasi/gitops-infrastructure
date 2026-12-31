@@ -25,6 +25,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Enforce forbidden key and backup-state filename denylist
+        shell: bash
+        run: |
+          set -euo pipefail
+          pattern='(^|/)((.*[-_])?keys?([0-9]+|[-_.].*)?\.txt(\..+)?|id_homelab.*|id_edge.*'
+          pattern+='|id_ed25519.*|id_ecdsa.*|id_rsa.*|\.env(\..*)?|.*\.env|.*\.tfstate\..+'
+          pattern+='|.*-key\.json|.*credentials.*\.json|.*\.p12|.*\.pfx|.*\.vault'
+          pattern+='|.*\.pem|.*\.key|.*\.age|crash([-_.].*)?\.log)$'
+          forbidden="$(git -c core.quotepath=false ls-files | LC_ALL=C grep -Ei "${pattern}" | LC_ALL=C grep -Eiv '(^|/)(\.env|.*\.env)\.example$' || true)"
+          if [[ -n "${forbidden}" ]]; then
+            echo "ERROR: Forbidden protected key, plaintext env, or backup state file(s) tracked in Git:" >&2
+            printf '%s\n' "${forbidden}" >&2
+            exit 1
+          fi
+
       - name: Run Gitleaks
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
@@ -202,6 +217,7 @@ jobs:
           - edge_host
           - docker_engine
           - pangolin_server
+          - pangolin_client
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -268,7 +284,7 @@ jobs:
       - name: Install YAML parser
         run: python -m pip install -r requirements-ci-yaml.txt
 
-      - name: Verify SOPS metadata and encrypted values
+      - name: Verify SOPS ciphertext and encrypted OpenTofu state files
         run: python scripts/check_sops_ciphertext.py
 
       - name: Install checksum-verified age for key-provider tests

@@ -1,0 +1,32 @@
+---
+# Checksum-pinned fosrl/cli static binary (userspace WireGuard; no CAP_NET_ADMIN required)
+pangolin_client_version: "0.25.0"
+pangolin_client_binary_name: "pangolin-cli_linux_amd64"
+pangolin_client_download_url: "https://github.com/fosrl/cli/releases/download/{{ pangolin_client_version }}/{{ pangolin_client_binary_name }}"
+pangolin_client_binary_sha256: "e83382e3ed76cc703ed76d71670c22dca67b8b50c3672ee63c04d4a8cee4d7ce"
+pangolin_client_binary_path: /usr/local/bin/pangolin
+
+# Prerequisite OS packages
+pangolin_client_packages:
+  - ca-certificates
+
+# Dedicated non-root service identity, root-only env file, and systemd unit paths
+pangolin_client_service_name: pangolin-site
+pangolin_client_user: pangolin-site
+pangolin_client_group: pangolin-site
+pangolin_client_config_dir: /etc/pangolin-site
+pangolin_client_env_file: "{{ pangolin_client_config_dir }}/pangolin-site.env"
+pangolin_client_unit_path: "/etc/systemd/system/{{ pangolin_client_service_name }}.service"
+pangolin_client_manage_service: true
+
+# Site connection parameters & credentials (supply via inventory / SOPS; role fails closed if empty)
+pangolin_client_endpoint: ""
+pangolin_client_site_id: ""
+pangolin_client_site_secret: ""
+
+# Runtime tuning and systemd resource caps
+pangolin_client_log_level: "INFO"
+pangolin_client_mtu: 1280
+pangolin_client_restart_sec: "5s"
+pangolin_client_memory_max: "256M"
+pangolin_client_tasks_max: 128

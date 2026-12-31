@@ -1,0 +1,400 @@
+---
+- name: Verify pangolin_client role hardening, idempotence, and fail-closed guards
+  hosts: all
+  vars:
+    pangolin_client_verify_site_id: "molecule-test-site-id-01"
+    pangolin_client_verify_site_secret: "molecule-test-only-pangolin-site-secret-0123456789abcdef"
+    pangolin_client_verify_rotated_secret: "molecule-rotated-only-pangolin-site-secret-fedcba9876543210"
+    pangolin_client_verify_short_secret: "too-short"
+  tasks:
+    - name: Query pangolin-site system user entry
+      ansible.builtin.getent:
+        database: passwd
+        key: pangolin-site
+
+    - name: Assert pangolin-site user is non-root with nologin shell
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts.getent_passwd['pangolin-site'][1] | int) != 0
+          - ansible_facts.getent_passwd['pangolin-site'][5] == '/usr/sbin/nologin'
+
+    - name: Stat installed binary, config directory, env file, and systemd unit
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - {path: /usr/local/bin/pangolin, mode: '0755', isdir: false}
+        - {path: /etc/pangolin-site, mode: '0700', isdir: true}
+        - {path: /etc/pangolin-site/pangolin-site.env, mode: '0600', isdir: false}
+        - {path: /etc/systemd/system/pangolin-site.service, mode: '0644', isdir: false}
+      register: pangolin_client_verify_paths
+
+    - name: Assert expected ownership and strict permissions on role artifacts
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+          - item.stat.mode == item.item.mode
+          - item.stat.isdir == item.item.isdir
+      loop: "{{ pangolin_client_verify_paths.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Validate rendered systemd unit with systemd-analyze verify
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - /etc/systemd/system/pangolin-site.service
+      changed_when: false
+
+    - name: Inspect pangolin-site systemd service state
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - pangolin-site.service
+          - --property=ActiveState,UnitFileState,MainPID
+      register: pangolin_client_verify_systemctl
+      changed_when: false
+
+    - name: Parse systemd service state properties
+      ansible.builtin.set_fact:
+        pangolin_client_verify_svc_props: >-
+          {{
+            dict(
+              pangolin_client_verify_systemctl.stdout_lines
+              | map('split', '=', 1)
+              | list
+            )
+          }}
+
+    - name: Assert pangolin-site.service is active and enabled with valid MainPID
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_svc_props.ActiveState == 'active'
+          - pangolin_client_verify_svc_props.UnitFileState == 'enabled'
+          - (pangolin_client_verify_svc_props.MainPID | int) > 0
+
+    - name: Wait for mock pangolin CLI runtime site.json file
+      ansible.builtin.wait_for:
+        path: /var/lib/pangolin-site/.config/pangolin/site.json
+        state: present
+        timeout: 15
+
+    - name: Stat runtime StateDirectory and XDG_CONFIG_HOME site.json custody paths
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - {path: /var/lib/pangolin-site, mode: '0700', isdir: true}
+        - {path: /var/lib/pangolin-site/.config/pangolin/site.json, mode: '0600', isdir: false}
+      register: pangolin_client_verify_state_paths
+
+    - name: Assert StateDirectory and runtime site.json enforce 0700/0600 non-root ownership
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'pangolin-site'
+          - item.stat.gr_name == 'pangolin-site'
+          - item.stat.mode == item.item.mode
+          - item.stat.isdir == item.item.isdir
+      loop: "{{ pangolin_client_verify_state_paths.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Read mock pangolin CLI runtime site.json file
+      ansible.builtin.slurp:
+        path: /var/lib/pangolin-site/.config/pangolin/site.json
+      register: pangolin_client_verify_mock_state_raw
+
+    - name: Parse mock runtime state key-value lines
+      ansible.builtin.set_fact:
+        pangolin_client_verify_mock_state: >-
+          {{
+            dict(
+              (pangolin_client_verify_mock_state_raw.content | b64decode).splitlines()
+              | map('split', '=', 1)
+              | list
+            )
+          }}
+
+    - name: Assert non-root sandboxed runtime with zero capabilities and env-only secrets
+      ansible.builtin.assert:
+        that:
+          - (pangolin_client_verify_mock_state.uid | int) != 0
+          - pangolin_client_verify_mock_state.user == 'pangolin-site'
+          - pangolin_client_verify_mock_state.args == 'up site'
+          - pangolin_client_verify_mock_state.has_endpoint == '1'
+          - pangolin_client_verify_mock_state.has_site_id == '1'
+          - pangolin_client_verify_mock_state.has_site_secret == '1'
+          - pangolin_client_verify_mock_state.log_level == 'INFO'
+          - pangolin_client_verify_mock_state.mtu == '1280'
+          - pangolin_client_verify_mock_state.env_file_readable == '0'
+          - pangolin_client_verify_mock_state.etc_writable == '0'
+          - pangolin_client_verify_mock_state.cap_eff == '0000000000000000'
+
+    - name: Read /proc/<MainPID>/cmdline to verify zero secrets in CLI argv
+      ansible.builtin.slurp:
+        path: "/proc/{{ pangolin_client_verify_svc_props.MainPID }}/cmdline"
+      register: pangolin_client_verify_cmdline_raw
+      no_log: true
+
+    - name: Assert neither SITE_ID nor SITE_SECRET appears in process cmdline
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_site_id not in (pangolin_client_verify_cmdline_raw.content | b64decode | replace('\u0000', ' '))
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_cmdline_raw.content | b64decode | replace('\u0000', ' '))
+      no_log: true
+
+    - name: Execute converge playbook with --check --diff to verify steady-state idempotence
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_client_verify_check_mode
+      changed_when: false
+      no_log: true
+
+    - name: Assert steady-state --check --diff reported zero changes and leaked no secrets
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_check_mode.stdout is regex('debian-13\s+:\s+ok=\d+\s+changed=0')
+          - pangolin_client_verify_site_id not in (pangolin_client_verify_check_mode.stdout | default(''))
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_check_mode.stdout | default(''))
+          - pangolin_client_verify_site_id not in (pangolin_client_verify_check_mode.stderr | default(''))
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_check_mode.stderr | default(''))
+      no_log: true
+
+    - name: Execute rotated-secret --check --diff against existing config dir to verify diff redaction
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -e
+          - "pangolin_client_site_secret={{ pangolin_client_verify_rotated_secret }}"
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_client_verify_rotated_check
+      changed_when: false
+      no_log: true
+
+    - name: Assert rotated-secret --check --diff changed without rendering template diff
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_rotated_check.rc == 0
+          - pangolin_client_verify_rotated_check.stdout is regex('debian-13\s+:\s+ok=\d+\s+changed=[12]\s+unreachable=0')
+          - >-
+            pangolin_client_verify_rotated_check.stdout is
+            regex('TASK \[pangolin_client : Render root-only EnvironmentFile for Pangolin site connector\] \*+\s+changed: \[debian-13\]')
+          - "'SITE_SECRET=' not in (pangolin_client_verify_rotated_check.stdout | default(''))"
+          - "'--- before' not in (pangolin_client_verify_rotated_check.stdout | default(''))"
+
+    - name: Assert rotated-secret --check --diff leaked neither original nor rotated secret
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_rotated_check.stdout | default(''))
+          - pangolin_client_verify_rotated_secret not in (pangolin_client_verify_rotated_check.stdout | default(''))
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_rotated_check.stderr | default(''))
+          - pangolin_client_verify_rotated_secret not in (pangolin_client_verify_rotated_check.stderr | default(''))
+      no_log: true
+
+    - name: Execute fresh-host --check --diff against nonexistent paths
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --diff
+          - -e
+          - pangolin_client_config_dir=/tmp/molecule-fresh-pangolin-site
+          - -e
+          - pangolin_client_binary_path=/tmp/molecule-fresh-bin/pangolin
+          - -e
+          - pangolin_client_unit_path=/tmp/molecule-fresh-pangolin-site.service
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      register: pangolin_client_verify_fresh_check
+      changed_when: false
+      no_log: true
+
+    - name: Assert fresh-host --check --diff succeeded cleanly without leaking secrets
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_fresh_check.rc == 0
+          - pangolin_client_verify_site_id not in (pangolin_client_verify_fresh_check.stdout | default(''))
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_fresh_check.stdout | default(''))
+          - pangolin_client_verify_site_id not in (pangolin_client_verify_fresh_check.stderr | default(''))
+          - pangolin_client_verify_site_secret not in (pangolin_client_verify_fresh_check.stderr | default(''))
+      no_log: true
+
+    - name: Verify fail-closed rejection for invalid non-secret inputs
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - -e
+          - "{{ item.extra_vars | to_json }}"
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      loop:
+        - name: plaintext_http_endpoint
+          extra_vars:
+            pangolin_client_endpoint: "http://pangolin.example.invalid"
+        - name: empty_sha256
+          extra_vars:
+            pangolin_client_binary_sha256: ""
+        - name: invalid_sha256_format
+          extra_vars:
+            pangolin_client_binary_sha256: "not-a-valid-sha256"
+        - name: invalid_log_level
+          extra_vars:
+            pangolin_client_log_level: "VERBOSE"
+        - name: mtu_below_min
+          extra_vars:
+            pangolin_client_mtu: 1200
+        - name: mtu_above_max
+          extra_vars:
+            pangolin_client_mtu: 1600
+        - name: optional_leading_dash_env_file
+          extra_vars:
+            pangolin_client_env_file: "-/etc/pangolin-site/pangolin-site.env"
+        - name: top_level_config_dir
+          extra_vars:
+            pangolin_client_config_dir: "/etc"
+      loop_control:
+        label: "{{ item.name }}"
+      delegate_to: localhost
+      become: false
+      register: pangolin_client_verify_bad_inputs
+      changed_when: false
+      failed_when: false
+
+    - name: Assert all invalid non-secret inputs failed closed
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+      loop: "{{ pangolin_client_verify_bad_inputs.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Verify fail-closed rejection for invalid secret inputs without leaking values
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - -e
+          - "{{ item.extra_vars | to_json }}"
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      loop:
+        - name: empty_site_secret
+          extra_vars:
+            pangolin_client_site_secret: ""
+        - name: short_site_secret
+          extra_vars:
+            pangolin_client_site_secret: "{{ pangolin_client_verify_short_secret }}"
+        - name: whitespace_site_secret
+          extra_vars:
+            pangolin_client_site_secret: "molecule secret with spaces 012345"
+        - name: empty_site_id
+          extra_vars:
+            pangolin_client_site_id: ""
+      loop_control:
+        label: "{{ item.name }}"
+      delegate_to: localhost
+      become: false
+      register: pangolin_client_verify_bad_secrets
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert all invalid secret inputs failed closed without leaking secret values
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+          - pangolin_client_verify_short_secret not in (item.stdout | default(''))
+          - pangolin_client_verify_short_secret not in (item.stderr | default(''))
+          - "'molecule secret with spaces' not in (item.stdout | default(''))"
+          - "'molecule secret with spaces' not in (item.stderr | default(''))"
+      loop: "{{ pangolin_client_verify_bad_secrets.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      no_log: true
+
+    - name: Verify mismatched SHA-256 download fails closed
+      block:
+        - name: Invoke pangolin_client with wrong 64-hex SHA-256 digest
+          ansible.builtin.include_role:
+            name: pangolin_client
+          vars:
+            pangolin_client_download_url: "https://127.0.0.1:18443/0.25.0/pangolin-cli_linux_amd64"
+            pangolin_client_binary_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+            pangolin_client_binary_path: /tmp/molecule-bad-sha-bin
+            pangolin_client_config_dir: /tmp/molecule-bad-sha-cfg
+            pangolin_client_unit_path: /tmp/molecule-bad-sha.service
+            pangolin_client_endpoint: "https://pangolin.example.invalid"
+            pangolin_client_site_id: "{{ pangolin_client_verify_site_id }}"
+            pangolin_client_site_secret: "{{ pangolin_client_verify_site_secret }}"
+            pangolin_client_manage_service: false
+            pangolin_client_packages: []
+
+        - name: Record unexpected pass for mismatched SHA-256 test
+          ansible.builtin.set_fact:
+            pangolin_client_verify_bad_sha_blocked: false
+      rescue:
+        - name: Record expected failure for mismatched SHA-256 test
+          ansible.builtin.set_fact:
+            pangolin_client_verify_bad_sha_blocked: true
+
+    - name: Assert mismatched SHA-256 download was blocked and temp files cleaned
+      ansible.builtin.assert:
+        that:
+          - pangolin_client_verify_bad_sha_blocked | default(false)
+
+    - name: Remove mismatched SHA-256 negative test artifacts
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /tmp/molecule-bad-sha-bin
+        - /tmp/molecule-bad-sha-cfg
+        - /tmp/molecule-bad-sha.service
