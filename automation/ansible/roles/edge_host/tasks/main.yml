@@ -22,8 +22,8 @@
     - edge
     - baseline
 
-- name: Configure swapfile and vm.swappiness sysctl
-  when: edge_host_swap_enabled | bool
+- name: Configure memory sysctl drop-in for edge host swap tuning
+  when: (edge_host_swap_enabled | bool) or (edge_host_zram_enabled | bool)
   tags:
     - edge
     - swap
@@ -36,35 +36,131 @@
         group: root
         mode: '0755'
 
-    - name: Render edge host sysctl drop-in for vm.swappiness
+    - name: Render edge host sysctl drop-in for vm.swappiness and vm.page-cluster
       ansible.builtin.copy:
         dest: "{{ edge_host_sysctl_file }}"
-        content: "vm.swappiness={{ edge_host_swappiness }}\n"
+        content: |
+          vm.swappiness={{ edge_host_swappiness }}
+          vm.page-cluster={{ edge_host_page_cluster }}
         owner: root
         group: root
         mode: '0644'
 
-    - name: Query live vm.swappiness value
+    - name: Query live edge host memory sysctl values
       ansible.builtin.command:
         argv:
           - sysctl
           - -n
-          - vm.swappiness
-      register: edge_host_live_swappiness
+          - "{{ item.key }}"
+      loop:
+        - key: vm.swappiness
+          value: "{{ edge_host_swappiness }}"
+        - key: vm.page-cluster
+          value: "{{ edge_host_page_cluster }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: edge_host_live_sysctls
       changed_when: false
       check_mode: false
       when: edge_host_sysctl_apply | bool
 
-    - name: Apply live vm.swappiness value when drifted
+    - name: Apply live edge host memory sysctl values when drifted
       ansible.builtin.command:
         argv:
           - sysctl
           - -w
-          - "vm.swappiness={{ edge_host_swappiness }}"
+          - "{{ item.item.key }}={{ item.item.value }}"
+      loop: "{{ edge_host_live_sysctls.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.key }}"
       changed_when: true
       when:
         - edge_host_sysctl_apply | bool
-        - (edge_host_live_swappiness.stdout | default('') | trim) != (edge_host_swappiness | string)
+        - (item.stdout | default('') | trim) != (item.item.value | string)
+
+- name: Configure compressed zram swap via zram-generator
+  when: edge_host_zram_enabled | bool
+  tags:
+    - edge
+    - swap
+  block:
+    - name: Assert zram-generator parameters are valid
+      ansible.builtin.assert:
+        that:
+          - (edge_host_zram_size_mb | int) > 0
+          - (edge_host_zram_compression_algorithm | string | trim | length) > 0
+          - (edge_host_zram_priority | int) >= 0
+          - (edge_host_zram_priority | int) <= 32767
+        fail_msg: >-
+          Invalid zram settings: size={{ edge_host_zram_size_mb }},
+          compression={{ edge_host_zram_compression_algorithm }},
+          priority={{ edge_host_zram_priority }}.
+
+    - name: Install zram-generator package
+      ansible.builtin.dnf:
+        name: zram-generator
+        state: present
+      register: edge_host_zram_pkg
+
+    - name: Render /etc/systemd/zram-generator.conf
+      ansible.builtin.template:
+        src: zram-generator.conf.j2
+        dest: /etc/systemd/zram-generator.conf
+        owner: root
+        group: root
+        mode: '0644'
+      register: edge_host_zram_conf
+
+    - name: Reload systemd so zram-generator creates dev-zram0.swap
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when:
+        - edge_host_zram_activate | bool
+        - (edge_host_zram_pkg.changed | default(false)) or (edge_host_zram_conf.changed | default(false))
+        - not ansible_check_mode
+
+    - name: Ensure dev-zram0.swap is active
+      ansible.builtin.systemd_service:
+        name: dev-zram0.swap
+        state: started
+      when:
+        - edge_host_zram_activate | bool
+        - >-
+          not ansible_check_mode
+          or (
+            not (edge_host_zram_pkg.changed | default(false))
+            and not (edge_host_zram_conf.changed | default(false))
+          )
+
+    - name: Read /proc/swaps to verify /dev/zram0 activation
+      ansible.builtin.slurp:
+        path: /proc/swaps
+      register: edge_host_zram_proc_swaps
+      when:
+        - edge_host_zram_activate | bool
+        - not ansible_check_mode
+
+    - name: Assert /dev/zram0 is active in /proc/swaps
+      ansible.builtin.assert:
+        that:
+          - (edge_host_zram_proc_swaps.content | b64decode) is regex('(?m)^/dev/zram0\s+')
+        fail_msg: "Expected /dev/zram0 to be active in /proc/swaps after starting dev-zram0.swap."
+      when:
+        - edge_host_zram_activate | bool
+        - not ansible_check_mode
+
+- name: Configure disk swapfile for overflow capacity
+  when: edge_host_swap_enabled | bool
+  tags:
+    - edge
+    - swap
+  block:
+    - name: Assert swapfile priority is within valid kernel range
+      ansible.builtin.assert:
+        that:
+          - (edge_host_swap_priority | int) >= 0
+          - (edge_host_swap_priority | int) <= 32767
+        fail_msg: "edge_host_swap_priority must be between 0 and 32767; got {{ edge_host_swap_priority }}."
 
     - name: Install policycoreutils-python-utils for swapfile SELinux fcontext management
       ansible.builtin.dnf:
@@ -184,21 +280,106 @@
       ansible.builtin.command:
         argv:
           - swapon
+          - --priority
+          - "{{ edge_host_swap_priority }}"
           - "{{ edge_host_swap_file }}"
       changed_when: true
       when:
         - edge_host_swap_swapon | bool
         - (edge_host_swap_stat.stat.exists | default(false)) or not ansible_check_mode
-        - edge_host_swap_file not in (edge_host_proc_swaps.content | default('') | b64decode)
+        - (edge_host_proc_swaps.content | default('') | b64decode) is not regex('(?m)^' ~ (edge_host_swap_file | regex_escape) ~ '\s+')
 
-    - name: Persist swapfile mount in /etc/fstab with nofail safeguard
+    - name: Persist swapfile mount in /etc/fstab with nofail safeguard and overflow priority
       ansible.posix.mount:
         path: none
         src: "{{ edge_host_swap_file }}"
         fstype: swap
-        opts: sw,nofail
+        opts: "sw,nofail,pri={{ edge_host_swap_priority }}"
         state: present
       when: edge_host_swap_create_file | bool
+
+- name: Disable configured idle services when present on the host
+  when: edge_host_disabled_services | length > 0
+  tags:
+    - edge
+    - services
+  block:
+    - name: Normalize requested disabled service names
+      ansible.builtin.set_fact:
+        edge_host_disabled_services_normalized: >-
+          {{
+            edge_host_disabled_services
+            | map('trim')
+            | reject('equalto', '')
+            | map('regex_replace', '(?<!\.service)$', '.service')
+            | unique
+            | list
+          }}
+
+    - name: Assert normalized disabled services list is non-empty
+      ansible.builtin.assert:
+        that:
+          - edge_host_disabled_services_normalized | length > 0
+        fail_msg: "edge_host_disabled_services contains only blank entries."
+
+    - name: Assert no protected core services are listed for disabling
+      ansible.builtin.assert:
+        that:
+          - (edge_host_disabled_services_normalized | intersect(edge_host_protected_services)) | length == 0
+        fail_msg: >-
+          Refusing to disable protected service(s):
+          {{ (edge_host_disabled_services_normalized | intersect(edge_host_protected_services)) | join(', ') }}.
+      vars:
+        edge_host_protected_services:
+          - sshd.service
+          - NetworkManager.service
+          - firewalld.service
+          - tailscaled.service
+          - docker.service
+          - chronyd.service
+          - auditd.service
+          - google-guest-agent-manager.service
+
+    - name: Query installed systemd service unit files
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - list-unit-files
+          - --type=service
+          - --no-legend
+          - --no-pager
+      register: edge_host_unit_files
+      changed_when: false
+      check_mode: false
+
+    - name: Build installed systemd service unit state map
+      ansible.builtin.set_fact:
+        edge_host_installed_service_states: >-
+          {{
+            dict(
+              (edge_host_unit_file_rows | map(attribute=0) | list)
+              | zip(edge_host_unit_file_rows | map(attribute=1) | list)
+            )
+          }}
+      vars:
+        edge_host_unit_file_rows: >-
+          {{
+            edge_host_unit_files.stdout_lines
+            | default([])
+            | map('trim')
+            | reject('equalto', '')
+            | map('split')
+            | selectattr(1, 'defined')
+            | list
+          }}
+
+    - name: Stop and disable configured idle services present on the host
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: "{{ false if (edge_host_installed_service_states[item] in ['enabled', 'linked']) else omit }}"
+      loop: "{{ edge_host_disabled_services_normalized }}"
+      when: item in edge_host_installed_service_states
 
 - name: Configure unattended security updates via dnf-automatic
   when: edge_host_dnf_automatic_enabled | bool

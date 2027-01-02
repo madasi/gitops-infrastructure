@@ -1,0 +1,49 @@
+---
+- name: Prepare Molecule container for edge_host idle service trimming tests
+  hosts: all
+  tasks:
+    - name: Create dummy enabled systemd service unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/molecule-dummy-enabled.service
+        content: |
+          [Unit]
+          Description=Dummy enabled service for edge_host Molecule test
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/bin/sleep infinity
+
+          [Install]
+          WantedBy=multi-user.target
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Create dummy static systemd service unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/molecule-dummy-static.service
+        content: |
+          [Unit]
+          Description=Dummy static service for edge_host Molecule test
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/bin/sleep infinity
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Reload systemd after creating dummy units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Enable and start dummy enabled service
+      ansible.builtin.systemd_service:
+        name: molecule-dummy-enabled.service
+        enabled: true
+        state: started
+
+    - name: Start dummy static service
+      ansible.builtin.systemd_service:
+        name: molecule-dummy-static.service
+        state: started
