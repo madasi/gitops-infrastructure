@@ -22,9 +22,11 @@ edge_host_zram_size_mb: 512
 edge_host_zram_compression_algorithm: zstd
 edge_host_zram_priority: 100
 
-# Idle daemon trimming (stops and disables only units present on the target host)
+# Idle daemon trimming (stops, disables, and by default masks only units present on the host)
+edge_host_mask_disabled_services: true
 edge_host_disabled_services:
   - bluetooth.service
+  - fwupd-refresh.timer
   - fwupd.service
   - udisks2.service
   - google-osconfig-agent.service

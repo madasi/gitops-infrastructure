@@ -16,9 +16,11 @@
     edge_host_enable_olm_port: true
     edge_host_disabled_services:
       - bluetooth.service
+      - fwupd-refresh.timer
       - fwupd.service
       - udisks2.service
       - google-osconfig-agent.service
+      - molecule-dummy.timer
       - molecule-dummy-enabled.service
       - molecule-dummy-static.service
   roles:

@@ -1,10 +1,12 @@
 ---
-- name: Prepare Molecule container for edge_host idle service trimming tests
+- name: Prepare Molecule container for edge_host idle unit trimming tests
   hosts: all
   tasks:
+    # Place vendor-style dummy units under /usr/lib/systemd/system so systemctl mask
+    # can symlink /etc/systemd/system/<unit> -> /dev/null without colliding.
     - name: Create dummy enabled systemd service unit
       ansible.builtin.copy:
-        dest: /etc/systemd/system/molecule-dummy-enabled.service
+        dest: /usr/lib/systemd/system/molecule-dummy-enabled.service
         content: |
           [Unit]
           Description=Dummy enabled service for edge_host Molecule test
@@ -21,7 +23,7 @@
 
     - name: Create dummy static systemd service unit
       ansible.builtin.copy:
-        dest: /etc/systemd/system/molecule-dummy-static.service
+        dest: /usr/lib/systemd/system/molecule-dummy-static.service
         content: |
           [Unit]
           Description=Dummy static service for edge_host Molecule test
@@ -33,15 +35,35 @@
         group: root
         mode: '0644'
 
+    - name: Create dummy systemd timer unit targeting the dummy static service
+      ansible.builtin.copy:
+        dest: /usr/lib/systemd/system/molecule-dummy.timer
+        content: |
+          [Unit]
+          Description=Dummy timer for edge_host Molecule test
+
+          [Timer]
+          OnCalendar=yearly
+          Unit=molecule-dummy-static.service
+
+          [Install]
+          WantedBy=timers.target
+        owner: root
+        group: root
+        mode: '0644'
+
     - name: Reload systemd after creating dummy units
       ansible.builtin.systemd_service:
         daemon_reload: true
 
-    - name: Enable and start dummy enabled service
+    - name: Enable and start dummy enabled service and dummy timer
       ansible.builtin.systemd_service:
-        name: molecule-dummy-enabled.service
+        name: "{{ item }}"
         enabled: true
         state: started
+      loop:
+        - molecule-dummy-enabled.service
+        - molecule-dummy.timer
 
     - name: Start dummy static service
       ansible.builtin.systemd_service:

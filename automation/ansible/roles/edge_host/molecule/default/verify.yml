@@ -133,21 +133,39 @@
           - "'tailscale0' in (edge_host_verify_fw.results[2].stdout.split())"
           - "(edge_host_verify_fw.results[3].stdout | trim) == 'public'"
 
-    - name: Read systemd status for trimmed dummy services
+    - name: Read systemd status for trimmed dummy units
       ansible.builtin.systemd_service:
         name: "{{ item }}"
       loop:
         - molecule-dummy-enabled.service
         - molecule-dummy-static.service
+        - molecule-dummy.timer
       register: edge_host_verify_trimmed_services
 
-    - name: Assert dummy enabled service is stopped and disabled, and static service is stopped
+    - name: Assert dummy enabled service, static service, and timer are stopped and masked
       ansible.builtin.assert:
         that:
-          - edge_host_verify_trimmed_services.results[0].status.ActiveState == 'inactive'
-          - edge_host_verify_trimmed_services.results[0].status.UnitFileState == 'disabled'
-          - edge_host_verify_trimmed_services.results[1].status.ActiveState == 'inactive'
-          - edge_host_verify_trimmed_services.results[1].status.UnitFileState == 'static'
+          - item.status.ActiveState == 'inactive'
+          - item.status.UnitFileState == 'masked'
+      loop: "{{ edge_host_verify_trimmed_services.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat .wants symlinks for trimmed enabled units
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/multi-user.target.wants/molecule-dummy-enabled.service
+        - /etc/systemd/system/timers.target.wants/molecule-dummy.timer
+      register: edge_host_verify_wants_symlinks
+
+    - name: Assert .wants symlinks were removed before masking
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+      loop: "{{ edge_host_verify_wants_symlinks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: Read /etc/sysctl.d/99-edge-host.conf
       ansible.builtin.slurp:
@@ -212,7 +230,7 @@
         that:
           - edge_host_verify_fresh_check.rc == 0
 
-    - name: Execute services check attempting to disable protected sshd.service
+    - name: Execute swap --check with zram activation when dev-zram0.swap is not loaded
       ansible.builtin.command:
         argv:
           - ansible-playbook
@@ -221,9 +239,9 @@
           - "{{ playbook_dir }}/converge.yml"
           - --check
           - --tags
-          - services
+          - swap
           - -e
-          - '{"edge_host_disabled_services":["sshd.service"]}'
+          - edge_host_zram_activate=true
       environment:
         ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
         ANSIBLE_VARS_ENABLED: host_group_vars
@@ -231,16 +249,91 @@
         ANSIBLE_FORCE_COLOR: "0"
       delegate_to: localhost
       become: false
-      register: edge_host_verify_protected_guardrail
+      register: edge_host_verify_zram_check
+      changed_when: false
+
+    - name: Assert swap --check reports pending zram generation cleanly instead of crashing
+      ansible.builtin.assert:
+        that:
+          - edge_host_verify_zram_check.rc == 0
+          - edge_host_verify_zram_check.stdout is regex('rocky-10\s+:\s+ok=\d+\s+changed=1')
+        fail_msg: >-
+          Expected rc=0 and changed=1 for unloaded dev-zram0.swap in check mode
+          (rc={{ edge_host_verify_zram_check.rc }}).
+          stdout={{ edge_host_verify_zram_check.stdout }}
+
+    - name: Execute negative guardrail checks against invalid or protected inputs
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ ansible_inventory_sources[0] }}"
+          - "{{ playbook_dir }}/converge.yml"
+          - --check
+          - --tags
+          - "{{ item.tags }}"
+          - -e
+          - "{{ item.extra_vars }}"
+      environment:
+        ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../../.."
+        ANSIBLE_VARS_ENABLED: host_group_vars
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
+      delegate_to: localhost
+      become: false
+      loop:
+        - name: bare protected service name
+          tags: services
+          extra_vars: '{"edge_host_disabled_services":["sshd"]}'
+          expected: Refusing to disable protected
+        - name: whitespace-padded protected GCP guest agent
+          tags: services
+          extra_vars: '{"edge_host_disabled_services":[" google-guest-agent "]}'
+          expected: Refusing to disable protected
+        - name: string instead of list for disabled services
+          tags: services
+          extra_vars: edge_host_disabled_services=bluetooth.service
+          expected: must be a YAML/JSON list
+        - name: unsupported unit suffix
+          tags: services
+          extra_vars: '{"edge_host_disabled_services":["multi-user.target"]}'
+          expected: Invalid or unsupported unit name
+        - name: instantiated template unit
+          tags: services
+          extra_vars: '{"edge_host_disabled_services":["serial-getty@ttyS0.service"]}'
+          expected: Invalid or unsupported unit name
+        - name: bogus swap priority string
+          tags: swap
+          extra_vars: edge_host_swap_priority=bogus
+          expected: Invalid swapfile settings
+        - name: equal swap tier priorities
+          tags: swap
+          extra_vars: '{"edge_host_zram_priority":10,"edge_host_swap_priority":10}'
+          expected: strictly greater than
+        - name: invalid zram compression algorithm
+          tags: swap
+          extra_vars: '{"edge_host_zram_compression_algorithm":"zstd invalid"}'
+          expected: Invalid zram settings
+        - name: bogus swappiness value
+          tags: swap
+          extra_vars: edge_host_swappiness=bogus
+          expected: Invalid memory sysctl settings
+      loop_control:
+        label: "{{ item.name }}"
+      register: edge_host_verify_guardrails
       changed_when: false
       failed_when: false
 
-    - name: Assert protected-service guardrail fails closed for sshd.service
+    - name: Assert all negative guardrail checks failed closed with expected messages
       ansible.builtin.assert:
         that:
-          - edge_host_verify_protected_guardrail.rc != 0
-          - "'Refusing to disable protected service' in (edge_host_verify_protected_guardrail.stdout ~ edge_host_verify_protected_guardrail.stderr)"
+          - item.rc != 0
+          - item.item.expected in (item.stdout ~ item.stderr)
         fail_msg: >-
-          Expected protected-service guardrail failure (rc={{ edge_host_verify_protected_guardrail.rc }}).
-          stdout={{ edge_host_verify_protected_guardrail.stdout }}
-          stderr={{ edge_host_verify_protected_guardrail.stderr }}
+          Guardrail '{{ item.item.name }}' did not fail closed as expected
+          (rc={{ item.rc }}, expected='{{ item.item.expected }}').
+          stdout={{ item.stdout }}
+          stderr={{ item.stderr }}
+      loop: "{{ edge_host_verify_guardrails.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
