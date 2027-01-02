@@ -183,13 +183,26 @@ class KeyProviderRecipientTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No valid age1"):
                 mod.get_age_recipients(root, TEST_STATE_PATH)
 
-    def test_repo_sops_yaml_matches_repo_state_paths(self) -> None:
+    def test_repo_sops_yaml_example_matches_companion_state_paths(self) -> None:
         mod = load_key_provider_module()
         repo_root = Path(__file__).resolve().parents[2]
-        recipients = mod.get_age_recipients(repo_root, "automation/terraform/proxmox/terraform.tfstate")
-        self.assertGreaterEqual(len(recipients), 1)
-        for recipient in recipients:
-            self.assertTrue(recipient.startswith("age1pq1"), recipient)
+        self.assertFalse(
+            (repo_root / ".sops.yaml").exists(),
+            "Public repository must not track .sops.yaml; use .sops.yaml.example.",
+        )
+        example_cfg = repo_root / ".sops.yaml.example"
+        self.assertTrue(example_cfg.is_file(), "Missing .sops.yaml.example template.")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            shutil.copy2(example_cfg, tmp_root / ".sops.yaml")
+            for state_path in (
+                "terraform/proxmox/terraform.tfstate",
+                "terraform/gcp-edge/terraform.tfstate",
+            ):
+                recipients = mod.get_age_recipients(tmp_root, state_path)
+                self.assertGreaterEqual(len(recipients), 1)
+                for recipient in recipients:
+                    self.assertTrue(recipient.startswith("age1pq1"), recipient)
 
     def test_rejects_filename_regex_in_sops_yaml(self) -> None:
         mod = load_key_provider_module()

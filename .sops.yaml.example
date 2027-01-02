@@ -1,0 +1,15 @@
+---
+# Example SOPS creation rules for a private environment companion repository (Flint Quill).
+# Copy to `.sops.yaml` inside the private repository and replace the placeholder
+# post-quantum age1pq1... recipients with your real public keys (`age-keygen -pq`).
+# Keeping `.sops.yaml` out of this public repository ensures check_sops_ciphertext.py
+# fails closed if any encrypted secret or state file is accidentally committed here.
+creation_rules:
+  - path_regex: .*\.sops\.yaml$
+    age: >-
+      age1pq1replace0with0real0primary0workstation0recipient00000000000000000000000000000000000000000000000000000000000000000000000000,
+      age1pq1replace0with0real0offline0recovery0recipient000000000000000000000000000000000000000000000000000000000000000000000000000000
+  - path_regex: ^terraform/.*/terraform\.tfstate$
+    age: >-
+      age1pq1replace0with0real0primary0workstation0recipient00000000000000000000000000000000000000000000000000000000000000000000000000,
+      age1pq1replace0with0real0offline0recovery0recipient000000000000000000000000000000000000000000000000000000000000000000000000000000

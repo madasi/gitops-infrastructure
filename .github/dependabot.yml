@@ -18,7 +18,15 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: opentofu
-    directory: /automation/terraform/proxmox
+    directory: /automation/terraform/examples/proxmox-homelab
+    schedule:
+      interval: weekly
+    assignees:
+      - madasi
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: opentofu
+    directory: /automation/terraform/examples/gcp-edge
     schedule:
       interval: weekly
     assignees:

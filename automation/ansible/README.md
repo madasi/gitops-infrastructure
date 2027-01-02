@@ -6,34 +6,34 @@ All Ansible roles must install software from signed distribution or vendor OS pa
 
 ## Running Playbooks (Role & SOPS Config Discovery)
 
-`ansible.cfg` lives inside `automation/ansible/` and configures `inventory/inventory.ini`, `roles_path = roles`, and the `community.sops.sops` vars plugin.
+`ansible.cfg` in this repository defaults to the sanitized `inventory/inventory.ini.example` (RFC 5737 addresses) so standalone syntax checks and `ansible-lint` pass without private homelab access.
 
-Run Ansible from inside `automation/ansible/` so Ansible loads `automation/ansible/ansible.cfg` automatically:
+For live runs, invoke Ansible from **Flint Quill**, the separate private environment companion repository, so its `ansible/ansible.cfg` (pointing at the live `./inventory` directory with `pipelining = True`) is loaded automatically:
 
 ```bash
-cd automation/ansible
-ansible-playbook playbooks/baseline-access.yaml --syntax-check
+cd ~/repos/flint-quill/ansible
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/baseline-access.yaml --syntax-check
 # Fresh LXC bootstrap (before the ansible user or sudo exist)
-ansible-playbook playbooks/baseline-access.yaml --limit dns-primary -e ansible_user=root -e ansible_become=false
-ansible-playbook playbooks/baseline-access.yaml --limit dns-primary --tags access
-ansible-playbook playbooks/harden-proxmox.yaml --limit pve-acer
-ansible-playbook playbooks/harden-proxmox.yaml --limit pve-dell01 --tags proxmox
-ansible-playbook playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
-ansible-playbook playbooks/configure-dns.yaml
-ansible-playbook playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
-ansible-playbook playbooks/deploy-tailscale.yaml
-ansible-playbook playbooks/bootstrap-edge.yaml
-ansible-playbook playbooks/deploy-pangolin-edge.yaml
-ansible-playbook playbooks/deploy-pangolin-client.yaml
-ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml
-ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rotate_token=true
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/baseline-access.yaml --limit dns-primary -e ansible_user=root -e ansible_become=false
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/baseline-access.yaml --limit dns-primary --tags access
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/harden-proxmox.yaml --limit pve-acer
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/harden-proxmox.yaml --limit pve-dell01 --tags proxmox
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/configure-dns.yaml --tags install -e technitium_dns_installer_sha256=<sha256>
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/configure-dns.yaml
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/configure-dns.yaml -e technitium_api_http_fallback=true
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/deploy-tailscale.yaml
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/bootstrap-edge.yaml
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/deploy-pangolin-edge.yaml
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/deploy-pangolin-client.yaml
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/bootstrap-proxmox-tofu.yaml
+ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rotate_token=true
 ```
 
 > **Note (`harden-proxmox.yaml` always-on repo preflight):** `playbooks/harden-proxmox.yaml` runs a `proxmox_host` repository preflight in `pre_tasks` tagged `always`. Even when you narrow a run with `--tags access` or `--tags ssh`, it validates Debian 13 (`trixie`) / Proxmox VE 9, removes Proxmox Enterprise and legacy `.list` APT repositories, and writes deb822 No-Subscription `.sources` files (`proxmox.sources` and `ceph.sources`, without running `apt upgrade`) so `admin_access` will not fail on `apt update` on fresh Proxmox hosts.
 
 ### Technitium DNS Notes (`playbooks/configure-dns.yaml`)
 
-- **Fresh bootstrap order (`--tags install`):** On a brand-new DNS LXC, `technitium_api_token` does not exist until Technitium is installed and running. Run `--tags install` first so the install exits cleanly (`failed=0`), mint the least-privilege `ansible-svc` API token (Zones + Settings) in Technitium's UI, encrypt it into `inventory/group_vars/all/secrets.sops.yaml`, and then run the full `playbooks/configure-dns.yaml` playbook. *(An untagged run on a fresh host will still install and start `dns.service` first, then stop at the API token assertion.)*
+- **Fresh bootstrap order (`--tags install`):** On a brand-new DNS LXC, `technitium_api_token` does not exist until Technitium is installed and running. Run `--tags install` first so the install exits cleanly (`failed=0`), mint the least-privilege `ansible-svc` API token (Zones + Settings) in Technitium's UI, encrypt it into `secrets.sops.yaml` inside the active private inventory's `group_vars/` (for example, `group_vars/dns_servers/secrets.sops.yaml` in **Flint Quill**, the private environment companion repository), and then run the full `playbooks/configure-dns.yaml` playbook. *(An untagged run on a fresh host will still install and start `dns.service` first, then stop at the API token assertion.)*
 - **Updating the Technitium installer SHA-256 checksum:** Existing hosts where `/etc/systemd/system/dns.service` already exists skip downloading `install.sh`. For a fresh install (or if an upstream release changes `install.sh` and triggers a checksum mismatch), inspect the script and compute its digest before running:
   ```bash
   curl -fsSL https://download.technitium.com/dns/install.sh -o /tmp/technitium-install.sh
@@ -64,8 +64,8 @@ ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rota
   rm /tmp/tailscale-keyring.gpg
   ```
 - **Day-2 convergence without an auth key:** Nodes already in `BackendState == "Running"` reconcile `--ssh`, `--accept-dns`, `--accept-routes`, and `--advertise-routes` via `tailscale set` without requiring `tailscale_authkey`. If advertised tags (`tailscale_advertise_tags`) drift to a different non-empty tag set on a connected node, `tailscale set` cannot change tags—the role reconciles via `tailscale up` when `tailscale_authkey` is supplied or fails closed if `tailscale_authkey` is empty. Clearing all tags (`tailscale_advertise_tags: []`) on an already-tagged node fails closed with instructions, as Tailscale requires interactive user re-authentication or Admin Console changes to remove tags from tagged devices.
-- **Subnet routing:** `inventory/host_vars/pve-dell01.yml` declares `tailscale_advertise_routes: ["192.168.1.0/24"]`, which automatically enables both IPv4 and IPv6 forwarding by rendering `/etc/sysctl.d/99-tailscale.conf` atomically. By default (`tailscale_preserve_ipv6_slaac: true`), the role also preserves IPv6 SLAAC per uplink interface using slash-first syntax (`-net/ipv6/conf/<iface>/accept_ra=2`, safe for VLAN interfaces with dots and persisted across reboots by `udev` / `systemd-sysctl` without changing global `net.ipv6.conf.default.accept_ra`), ordered strictly above `net.ipv6.conf.all.forwarding=1` both in the file and during live application so active RA default routes are not purged. When `tailscale_ipv6_slaac_interfaces` is empty (auto-detect), the role inspects `default_ipv6.interface` and `default_ipv4.interface` and leaves interfaces with live `accept_ra == 0` untouched (such as Rocky Linux 10 NetworkManager or `systemd-networkd` userspace RA managers); set `tailscale_ipv6_slaac_interfaces` explicitly to override. All other hosts keep forwarding disabled by default. When a subnet router is demoted, the role removes `/etc/sysctl.d/99-tailscale.conf` and leaves live kernel forwarding and `accept_ra=2` untouched until reboot by default so co-located services (such as Docker or Kubernetes) are not disrupted. Passing `-e tailscale_disable_ip_forwarding_on_remove=true` (on initial demotion or a follow-up rerun) checks remaining persistent sysctl files first, warns and skips any key still enabled by another config file, and resets unconflicted forwarding keys directly without a blanket `sysctl --system` reload (live `accept_ra=2` remains until reboot).
-- **90-day auth key expiry warnings:** Optionally store `tailscale_authkey_expires: "YYYY-MM-DD"` encrypted alongside `tailscale_authkey` in `secrets.sops.yaml`. The role emits a non-fatal warning when the key is within 14 days of expiry (or already expired) so bootstrap/DR key rot is caught during routine runs.
+- **Subnet routing:** The active private inventory's `host_vars/<subnet-router>.yml` (in **Flint Quill**, the private environment companion repository; see `inventory/host_vars/pve-node01.yml.example` for the schema) declares `tailscale_advertise_routes: ["192.168.1.0/24"]`, which automatically enables both IPv4 and IPv6 forwarding by rendering `/etc/sysctl.d/99-tailscale.conf` atomically. By default (`tailscale_preserve_ipv6_slaac: true`), the role also preserves IPv6 SLAAC per uplink interface using slash-first syntax (`-net/ipv6/conf/<iface>/accept_ra=2`, safe for VLAN interfaces with dots and persisted across reboots by `udev` / `systemd-sysctl` without changing global `net.ipv6.conf.default.accept_ra`), ordered strictly above `net.ipv6.conf.all.forwarding=1` both in the file and during live application so active RA default routes are not purged. When `tailscale_ipv6_slaac_interfaces` is empty (auto-detect), the role inspects `default_ipv6.interface` and `default_ipv4.interface` and leaves interfaces with live `accept_ra == 0` untouched (such as Rocky Linux 10 NetworkManager or `systemd-networkd` userspace RA managers); set `tailscale_ipv6_slaac_interfaces` explicitly to override. All other hosts keep forwarding disabled by default. When a subnet router is demoted, the role removes `/etc/sysctl.d/99-tailscale.conf` and leaves live kernel forwarding and `accept_ra=2` untouched until reboot by default so co-located services (such as Docker or Kubernetes) are not disrupted. Passing `-e tailscale_disable_ip_forwarding_on_remove=true` (on initial demotion or a follow-up rerun) checks remaining persistent sysctl files first, warns and skips any key still enabled by another config file, and resets unconflicted forwarding keys directly without a blanket `sysctl --system` reload (live `accept_ra=2` remains until reboot).
+- **90-day auth key expiry warnings:** Optionally store `tailscale_authkey_expires: "YYYY-MM-DD"` encrypted alongside `tailscale_authkey` in the active inventory's `secrets.sops.yaml` (scoped to `group_vars/homelab/` in **Flint Quill**). The role emits a non-fatal warning when the key is within 14 days of expiry (or already expired) so bootstrap/DR key rot is caught during routine runs.
 
 ### Cloud Edge Baseline Notes (`playbooks/bootstrap-edge.yaml`)
 
@@ -95,7 +95,7 @@ rm /tmp/pangolin-cli_linux_amd64
 
 - **Proxmox VE 9+ / Debian 13 (`trixie`) minimum:** `proxmox_tofu_user` requires Debian 13 (`trixie`) or newer and uses Proxmox VE 9 privileges (such as `VM.GuestAgent.Audit` in place of removed `VM.Monitor`), failing fast on EOL Debian 12 / Proxmox VE 8 hosts.
 - **Least privilege & `--privsep 1`:** Creates/converges the scoped `TerraformProvisioner` role (see [docs/architecture/access-and-privilege-matrix.md](../../docs/architecture/access-and-privilege-matrix.md) for every granted privilege and explicit exclusion), grants it on `/` to **both** `opentofu@pve` and `opentofu@pve!provisioner`, enforces `--privsep 1`, and actively revokes any legacy `Administrator` ACLs.
-- **Idempotent default, explicit rotation & crash recovery:** Default runs keep existing tokens untouched (`changed=0`) and upgrade legacy `--privsep 0` tokens to `--privsep 1` in place. Pass `-e proxmox_tofu_user_rotate_token=true` to delete and re-mint the token; newly minted credentials are encrypted directly in memory into `inventory/group_vars/all/generated.sops.yaml` via `community.sops.sops_encrypt` (`no_log: true`, never printed to stdout) **immediately after minting and before ACL updates**. A host-local persistence marker (`/var/lib/proxmox-tofu-user-persist-pending`) is written before token mutation and cleared only after SOPS encryption succeeds—if a run is interrupted mid-rotation before SOPS saves the token, the next normal rerun detects the marker and automatically re-mints and persists a clean replacement.
+- **Idempotent default, explicit rotation & crash recovery:** Default runs keep existing tokens untouched (`changed=0`) and upgrade legacy `--privsep 0` tokens to `--privsep 1` in place. Pass `-e proxmox_tofu_user_rotate_token=true` to delete and re-mint the token; newly minted credentials are encrypted directly in memory into `{{ inventory_dir }}/group_vars/proxmox_hosts/generated.sops.yaml` inside the active private inventory (**Flint Quill**) via `community.sops.sops_encrypt` (`no_log: true`, never printed to stdout) **immediately after minting and before ACL updates**. A host-local persistence marker (`/var/lib/proxmox-tofu-user-persist-pending`) is written before token mutation and cleared only after SOPS encryption succeeds; if a run is interrupted mid-rotation before SOPS saves the token, the next normal rerun detects the marker and automatically re-mints and persists a clean replacement.
 
 If invoking `ansible-playbook` from the repository root, explicitly pass `ANSIBLE_CONFIG`:
 

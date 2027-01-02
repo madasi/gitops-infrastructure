@@ -32,7 +32,7 @@ To restore from a verified snapshot:
 
 ## Full-Environment Rebuild Sequence (Zero-to-GitOps)
 If the entire homelab must be rebuilt from scratch:
-1. **Prerequisites (Outside Cluster):** Retrieve the `age` private key (`keys.txt`) and management SSH key (`id_homelab`) from 1Password / offline backup, and clone `github.com/madasi/gitops-infrastructure` (or fallback mirrors on GitLab / Forgejo).
+1. **Prerequisites (Outside Cluster):** Retrieve the `age` private key (`keys.txt`) and management SSH key (`id_homelab`) from your password manager or offline backup, and clone both `github.com/madasi/gitops-infrastructure` (or fallback mirrors on GitLab / Forgejo) and **Flint Quill** (the private environment companion repository holding live Ansible inventory, SOPS secrets, and thin OpenTofu root stacks).
 2. **Hypervisor & Network Layer:** Install Proxmox VE 9.x on standalone hosts, apply `playbooks/harden-proxmox.yaml`, `playbooks/deploy-tailscale.yaml`, and `playbooks/bootstrap-proxmox-tofu.yaml`, and provision `dns-primary` (`192.168.1.53`) via OpenTofu + Ansible to restore `inside.madasi.com` DNS and DHCP.
 3. **Compute Layer:** Provision Rocky Linux 10 VMs (`k8s-cp01`, `k8s-node01`, `k8s-node02`, `docker-01`) via OpenTofu and run Ansible OS hardening and Kubernetes prerequisite roles.
 4. **Cluster & GitOps Bootstrap:** Initialize `kubeadm` on `k8s-cp01`, install the CNI (`NetworkPolicy`-capable), join worker nodes, install pinned Argo CD, inject the `age` private key secret, and apply the root bootstrap `Application` to reconcile all platform and workload manifests.

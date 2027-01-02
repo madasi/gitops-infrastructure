@@ -1,0 +1,9 @@
+---
+# Sanitized schema for machine-managed credentials written exclusively by Ansible
+# (proxmox_tofu_user role via community.sops.sops_encrypt, no_log: true).
+# Humans do not hand-edit generated.sops.yaml.
+# Live generated.sops.yaml belongs in the private environment companion repository
+# (Flint Quill) under group_vars/proxmox_hosts/ so edge_hosts and lxc_hosts never
+# inherit Proxmox API tokens.
+pve_node01_api_token_id: "opentofu@pve!provisioner"
+pve_node01_api_token_secret: "REPLACE_WITH_MINTED_TOKEN_SECRET"

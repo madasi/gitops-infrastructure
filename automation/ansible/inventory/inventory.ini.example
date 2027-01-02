@@ -1,0 +1,38 @@
+# Sanitized example Ansible inventory (RFC 5737 TEST-NET-1 addresses).
+# Live environment inventory, host_vars, and SOPS secrets belong in a separate
+# private environment companion repository (Flint Quill).
+#
+# Run live playbooks from the private companion repository's ansible/ directory:
+#   cd ~/repos/flint-quill/ansible
+#   ansible-playbook ../../gitops-infrastructure/automation/ansible/playbooks/<playbook>.yaml
+#
+# This sanitized file keeps standalone syntax checks and Ansible linting working
+# in CI without access to private environment state.
+
+[proxmox_hosts]
+pve-node01 ansible_host=192.0.2.40 ansible_user=ansible
+pve-node02 ansible_host=192.0.2.41 ansible_user=ansible
+pve-node03 ansible_host=192.0.2.42
+
+[proxmox_hosts:vars]
+ansible_user=root
+
+[lxc_hosts]
+dns-primary ansible_host=192.0.2.53 ansible_user=ansible
+pangolin-client ansible_host=192.0.2.46 ansible_user=ansible
+
+[dns_servers]
+dns-primary
+
+[pangolin_clients]
+pangolin-client
+
+# Live cloud edge hosts are declared in the private environment companion repository.
+[edge_hosts]
+
+[homelab:children]
+proxmox_hosts
+lxc_hosts
+
+[homelab:vars]
+ansible_ssh_private_key_file=~/.ssh/id_homelab

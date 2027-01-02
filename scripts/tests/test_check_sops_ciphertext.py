@@ -637,6 +637,10 @@ class ForbiddenFilenameDenylistTests(unittest.TestCase):
             "crash.log",
             "crash-123.log",
             "crash_dump.log",
+            ".sops.yaml",
+            "nested/.sops.yml",
+            "automation/ansible/inventory/group_vars/all/secrets.sops.yaml",
+            "automation/terraform/examples/proxmox-homelab/terraform.tfstate",
         ]
         negative = [
             "monkeys.txt",
@@ -645,6 +649,9 @@ class ForbiddenFilenameDenylistTests(unittest.TestCase):
             "crashlytics.log",
             "docs/keys.md",
             ".env.example",
+            ".sops.yaml.example",
+            "automation/ansible/inventory/group_vars/all/secrets.sops.yaml.example",
+            "automation/ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml.example",
         ]
         for filename in positive:
             with self.subTest(expected="blocked", filename=filename):

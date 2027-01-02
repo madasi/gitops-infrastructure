@@ -7,7 +7,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 **Rules for changes:**
 1. **No undocumented grants:** Do not add a privilege, API scope, or sudo rule in code without recording **which tool/resource requires it**, **when it was added**, and **under what condition it can be removed** in this matrix in the same PR.
 2. **Record explicit denials:** High-blast-radius privileges that were deliberately excluded are listed alongside their revisit criteria so future troubleshooting does not accidentally re-introduce them.
-3. **Two-file SOPS boundary:** Human-minted secrets live in `automation/ansible/inventory/group_vars/all/secrets.sops.yaml`; machine-minted secrets written by Ansible live exclusively in `automation/ansible/inventory/group_vars/all/generated.sops.yaml`. Humans do not hand-edit `generated.sops.yaml`.
+3. **Two-file SOPS boundary (stored in Flint Quill):** Live encrypted files reside in **Flint Quill**, a separate private environment companion repository. Human-minted secrets live in group-scoped `secrets.sops.yaml` files (`homelab/`, `dns_servers/`, `edge_hosts/`, `pangolin_clients/`); machine-minted Proxmox API tokens written by Ansible live exclusively in `ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml` so `edge_hosts` and `lxc_hosts` never inherit Proxmox credentials. Humans do not hand-edit `generated.sops.yaml`.
 
 ---
 
@@ -18,7 +18,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | **Principal** | User `opentofu@pve`, API token `opentofu@pve!provisioner` (`--privsep 1`) |
 | **Custom Role** | `TerraformProvisioner` bound on `/` to **both** `-user opentofu@pve` and `-token opentofu@pve!provisioner` |
 | **Code Authority** | `automation/ansible/roles/proxmox_tofu_user/defaults/main.yml` |
-| **Secret Storage** | `generated.sops.yaml` (automation-managed via `community.sops.sops_encrypt`, `no_log: true`) |
+| **Secret Storage** | `ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml` in **Flint Quill** (automation-managed via `community.sops.sops_encrypt`, `no_log: true`) |
 | **Rotation** | Automated via `ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rotate_token=true` |
 
 ### Granted Privileges
@@ -71,7 +71,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | :--- | :--- |
 | **Principal** | Dedicated non-admin Technitium service user `ansible-svc` + scoped API token |
 | **Code Authority** | `automation/ansible/roles/technitium_dns/` and `automation/ansible/roles/dns_records/` |
-| **Secret Storage** | `secrets.sops.yaml` (`technitium_api_token`) — human-minted once after `--tags install` because Technitium has no local token-minting CLI |
+| **Secret Storage** | `ansible/inventory/group_vars/dns_servers/secrets.sops.yaml` in **Flint Quill** (`technitium_api_token`, human-minted once after `--tags install` because Technitium has no local token-minting CLI) |
 | **Transport** | HTTPS `:53443` with `validate_certs: true` by default; tokens sent in POST form bodies and `Authorization: Bearer` headers (`no_log: true`), never URL query strings |
 
 ### Granted & Excluded Scopes
@@ -90,8 +90,8 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | Attribute | Value |
 | :--- | :--- |
 | **Principal** | Reusable, tag-scoped auth key (`tag:server`) for internal node join; single-use, non-reusable, tag-scoped auth key (`tag:edge`) for public edge gateway join; authenticated node identity thereafter |
-| **Code Authority** | `automation/ansible/roles/tailscale/` and `automation/ansible/inventory/host_vars/pve-dell01.yml` |
-| **Secret Storage** | `secrets.sops.yaml` (`tailscale_authkey` + optional encrypted `tailscale_authkey_expires: "YYYY-MM-DD"`) |
+| **Code Authority** | `automation/ansible/roles/tailscale/` and private `host_vars/` in **Flint Quill** (schema: `inventory/host_vars/pve-node01.yml.example`) |
+| **Secret Storage** | `ansible/inventory/group_vars/homelab/secrets.sops.yaml` in **Flint Quill** (`tailscale_authkey` + optional encrypted `tailscale_authkey_expires: "YYYY-MM-DD"`) |
 | **Lifecycle / Expiry** | Tailscale caps standard auth keys at **90 days**. Already-connected nodes converge day-2 flags via `tailscale set` without needing `tailscale_authkey`; `tailscale_authkey_expires` emits a warning within 14 days of expiry (or once expired) so DR bootstrap rot is caught early. Future upgrade path: Tailscale OAuth clients (`tskey-client-...`) for non-expiring ephemeral key minting once fleet size justifies it. |
 
 ### Granted & Excluded Capabilities
@@ -102,7 +102,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | `--advertise-tags=tag:edge` | **Granted (edge gateway only)** | Single-use non-reusable join key. Live `policy.hujson` grants `autogroup:admin` inbound `tcp:22` and Tailscale SSH for `ansible` only, with zero outbound grants to `192.168.1.0/24` or `tag:server` and no `autoApprovers` routes |
 | `--ssh=true` | **Granted** | Enables Tailscale SSH for out-of-band administrative recovery |
 | `--accept-dns=false` | **Granted** | Preserves host/internal DNS ownership (`inside.madasi.com`) without Tailscale overriding `/etc/resolv.conf` |
-| `--advertise-routes=192.168.1.0/24` + IPv4/IPv6 forwarding | **Granted on `pve-dell01` only** | Dedicated primary subnet router declared in `inventory/host_vars/pve-dell01.yml`; disabled by default on all other hosts |
+| `--advertise-routes=192.168.1.0/24` + IPv4/IPv6 forwarding | **Granted on `pve-dell01` only** | Dedicated primary subnet router declared in private `host_vars/pve-dell01.yml` (**Flint Quill**); disabled by default on all other hosts |
 | `--accept-routes=true` | **Denied (default `false`)** | Avoids unexpected routing loops or asymmetric paths on LAN infrastructure hosts |
 | `--advertise-exit-node` | **Currently disabled (`false`)** | Not enabled during initial baseline; revisit when intentionally configuring a home-VPN / mobile DNS-filtering exit node (with `exit-node-allow-lan-access` as needed) |
 
@@ -112,7 +112,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 
 | Attribute | Value |
 | :--- | :--- |
-| **Principal** | Local Linux user `ansible` with SSH public-key authentication and password-protected `sudo` (`ansible_become_pass` in `secrets.sops.yaml`) |
+| **Principal** | Local Linux user `ansible` with SSH public-key authentication and password-protected `sudo` (`ansible_become_pass` in group-scoped `secrets.sops.yaml` inside **Flint Quill**: `homelab/` vs. `edge_hosts/`) |
 | **Code Authority** | `automation/ansible/roles/admin_access/` |
 | **Hardening** | Passwordless `sudo` (`NOPASSWD`) is **denied** by default; `/etc/sudoers.d/zz-admin-access-<user>` enforces explicit `PASSWD: ALL` (defeating cloud-agent `NOPASSWD` drop-ins such as `google_sudoers` under `sudoers(5)` last-match-wins evaluation), and `PermitRootLogin no` / `PasswordAuthentication no` are enforced via `/etc/ssh/sshd_config.d/10-admin-access-hardening.conf` only after verifying SSH key presence, `sudo` access, and `sshd -t`. Cloud edge hosts use a dedicated `id_edge` SSH keypair isolated from LAN `id_homelab` with `IdentitiesOnly=yes`. |
 
