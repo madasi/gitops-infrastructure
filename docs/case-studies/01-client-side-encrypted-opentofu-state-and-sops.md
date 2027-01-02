@@ -36,7 +36,7 @@ It helps to separate **where state is stored** from **how secrets and state are 
 [ Flint Quill Private Repo (Encrypted at Rest) ]
    ├─ terraform/proxmox/terraform.tfstate             (AES-GCM ciphertext)
    ├─ ansible/inventory/group_vars/*/secrets.sops.yaml (human-managed, group-scoped)
-   └─ ansible/inventory/group_vars/all/generated.sops.yaml (automation-managed)
+   └─ ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml (automation-managed)
 ```
 
 Live thin root stacks in **Flint Quill** (a separate private environment companion repository) wire up native client-side state encryption directly in `terraform/proxmox/providers.tf` (while this public repository provides the reusable module and sanitized example):
@@ -80,7 +80,7 @@ The rationale is simple: I don't want any chance of an automated playbook clobbe
 Being explicit about what this design protects (and what it does not) keeps the security assumptions honest:
 
 - **What it protects against (and reduces risk for):** Prevents plaintext secrets or sensitive state attributes from leaking via public GitHub/GitLab mirrors, blocks silent fallback to unencrypted state, eliminates cross-writes between human operators and automation, and reduces the risk of accidental plaintext commits.
-- **What remains visible in public Git:** File layout, YAML key names in `*.sops.yaml` (values are encrypted), OpenTofu HCL/Ansible topology, and commit timing/history.
+- **What remains visible in Git:** File layout, YAML key names in `*.sops.yaml` (values are encrypted), and commit timing/history now reside in private **Flint Quill** Git; pre-migration public Git history still retains historical encrypted blobs and OpenTofu HCL/Ansible topology.
 - **Consequences of key compromise vs. key loss:**
   - *Compromised `keys.txt`:* Because encrypted blobs live in public Git history, a leaked `age` private key exposes both current and historical ciphertexts. Incident response requires immediately rotating every encrypted secret (API tokens, passwords, auth keys) alongside generating a new `age` keypair.
   - *Lost `keys.txt`:* Encrypted `terraform.tfstate` and SOPS files are unrecoverable without the private key, making offline key custody (encrypted password manager entry plus separate offline encrypted removable media) a hard requirement.

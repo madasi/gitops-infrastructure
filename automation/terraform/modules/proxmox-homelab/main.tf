@@ -44,7 +44,7 @@ resource "proxmox_virtual_environment_container" "containers" {
     ip_config {
       ipv4 {
         address = each.value.ipv4_address
-        gateway = each.value.ipv4_gateway != null ? each.value.ipv4_gateway : var.default_ipv4_gateway
+        gateway = each.value.ipv4_address == "dhcp" ? null : (each.value.ipv4_gateway != null ? each.value.ipv4_gateway : var.default_ipv4_gateway)
       }
 
       dynamic "ipv6" {
@@ -92,7 +92,7 @@ resource "proxmox_virtual_environment_container" "containers" {
   lifecycle {
     precondition {
       condition     = each.value.template_key == null || contains(keys(var.download_files), each.value.template_key)
-      error_message = "Container template_key '${coalesce(each.value.template_key, "")}' must exist in var.download_files."
+      error_message = "Container template_key '${each.value.template_key != null ? each.value.template_key : "<unset>"}' must exist in var.download_files."
     }
 
     precondition {

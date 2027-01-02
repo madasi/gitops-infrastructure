@@ -18,7 +18,7 @@ This public repository holds reusable automation, validation tooling (`scripts/`
 Encryption rules are enforced by `.sops.yaml` at the root of **Flint Quill**:
 * **Two-File SOPS Split (plus group isolation):**
   * `secrets.sops.yaml` stores human-managed operator secrets (passwords, external API keys, static credentials), scoped per inventory group in **Flint Quill** (`group_vars/homelab/`, `group_vars/dns_servers/`, `group_vars/edge_hosts/`, `group_vars/pangolin_clients/`) so edge hosts never inherit LAN credentials.
-  * `ansible/inventory/group_vars/all/generated.sops.yaml` stores machine-minted credentials written automatically by Ansible (such as Proxmox API tokens from `proxmox_tofu_user`) so automated runs never reformat or overwrite operator comments in `secrets.sops.yaml`. Humans do not hand-edit `generated.sops.yaml`.
+  * `ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml` stores machine-minted credentials written automatically by Ansible (such as Proxmox API tokens from `proxmox_tofu_user`) so automated runs never reformat or overwrite operator comments in `secrets.sops.yaml`, and so `edge_hosts` and `lxc_hosts` never inherit Proxmox credentials. Humans do not hand-edit `generated.sops.yaml`.
   * See [Access & Privilege Traceability Matrix](access-and-privilege-matrix.md) for the scoped privileges, explicit exclusions, and lifecycle/expiry policies of every automation credential.
 * **How Key Selection Works (Encryption vs. Decryption):**
   * **Decryption (`~/.config/sops/age/keys.txt`):** SOPS and the OpenTofu `age` key provider try every `AGE-SECRET-KEY-...` entry present in `keys.txt` until one matches the recipient metadata embedded in the encrypted file. Keys in `keys.txt` do not need "old" or "new" labels.
@@ -84,7 +84,7 @@ Run the following steps inside **Flint Quill**, the private environment companio
      ansible/inventory/group_vars/dns_servers/secrets.sops.yaml
    env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" \
      sops rotate -i --add-age "<new_pub>" --rm-age "<old_pub>" \
-     ansible/inventory/group_vars/all/generated.sops.yaml
+     ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml
    ```
    *(Repeat for all remaining `*.sops.yaml` files in **Flint Quill**, and reserve `sops updatekeys` strictly for non-security recipient additions where no old key is being retired or compromised.)*
 5. **Re-encrypt OpenTofu state:** Run `tofu apply -refresh-only` inside each root stack directory (for example, `terraform/proxmox/` and `terraform/gcp-edge/`). OpenTofu invokes `scripts/tofu-age-key-provider.py` to unwrap the existing state using the old private key, mints a fresh random 32-byte DEK wrapped exclusively for the recipient(s) in `.sops.yaml`, runs its mandatory round-trip decrypt self-check, and rewrites `terraform.tfstate`:
@@ -98,7 +98,7 @@ Run the following steps inside **Flint Quill**, the private environment companio
    env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys-new.txt" \
      sops -d ansible/inventory/group_vars/homelab/secrets.sops.yaml > /dev/null
    env XDG_CONFIG_HOME=/nonexistent SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys-new.txt" \
-     sops -d ansible/inventory/group_vars/all/generated.sops.yaml > /dev/null
+     sops -d ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml > /dev/null
    python3 scripts/check_sops_ciphertext.py
    ```
    Verify the saved OpenTofu state and plan succeed with only `keys-new.txt`:

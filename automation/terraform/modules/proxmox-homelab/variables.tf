@@ -70,9 +70,10 @@ variable "download_files" {
   validation {
     condition = alltrue([
       for f in values(var.download_files) :
-      can(regex("^[0-9a-fA-F]{64,128}$", f.checksum))
+      (f.checksum_algorithm == "sha256" && can(regex("^[0-9a-fA-F]{64}$", f.checksum)))
+      || (f.checksum_algorithm == "sha512" && can(regex("^[0-9a-fA-F]{128}$", f.checksum)))
     ])
-    error_message = "download_files checksum must be a 64 to 128 character hexadecimal digest."
+    error_message = "download_files checksum must be 64 hex characters for sha256 or 128 hex characters for sha512."
   }
 
   validation {
@@ -134,6 +135,27 @@ variable "containers" {
       c.ipv4_address == "dhcp" || can(cidrnetmask(c.ipv4_address))
     ])
     error_message = "Each container ipv4_address must be 'dhcp' or a valid IPv4 CIDR block."
+  }
+
+  validation {
+    condition = alltrue([
+      for c in values(var.containers) :
+      !(c.ipv4_address == "dhcp" && c.ipv4_gateway != null)
+    ])
+    error_message = "A container with ipv4_address = 'dhcp' must not set ipv4_gateway."
+  }
+
+  validation {
+    condition = alltrue([
+      for c in values(var.containers) :
+      c.ssh_public_keys == null
+      ? true
+      : (length(c.ssh_public_keys) > 0 && alltrue([
+        for k in c.ssh_public_keys :
+        length(trimspace(k)) > 0 && !strcontains(trimspace(k), "\n")
+      ]))
+    ])
+    error_message = "When set, each container ssh_public_keys list must contain at least one non-empty single-line SSH public key."
   }
 
   validation {

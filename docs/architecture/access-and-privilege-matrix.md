@@ -7,7 +7,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 **Rules for changes:**
 1. **No undocumented grants:** Do not add a privilege, API scope, or sudo rule in code without recording **which tool/resource requires it**, **when it was added**, and **under what condition it can be removed** in this matrix in the same PR.
 2. **Record explicit denials:** High-blast-radius privileges that were deliberately excluded are listed alongside their revisit criteria so future troubleshooting does not accidentally re-introduce them.
-3. **Two-file SOPS boundary (stored in Flint Quill):** Live encrypted files reside in **Flint Quill**, a separate private environment companion repository. Human-minted secrets live in group-scoped `secrets.sops.yaml` files (`homelab/`, `dns_servers/`, `edge_hosts/`, `pangolin_clients/`); machine-minted secrets written by Ansible live exclusively in `ansible/inventory/group_vars/all/generated.sops.yaml`. Humans do not hand-edit `generated.sops.yaml`.
+3. **Two-file SOPS boundary (stored in Flint Quill):** Live encrypted files reside in **Flint Quill**, a separate private environment companion repository. Human-minted secrets live in group-scoped `secrets.sops.yaml` files (`homelab/`, `dns_servers/`, `edge_hosts/`, `pangolin_clients/`); machine-minted Proxmox API tokens written by Ansible live exclusively in `ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml` so `edge_hosts` and `lxc_hosts` never inherit Proxmox credentials. Humans do not hand-edit `generated.sops.yaml`.
 
 ---
 
@@ -18,7 +18,7 @@ Automation credentials naturally accumulate permissions over time if privileges 
 | **Principal** | User `opentofu@pve`, API token `opentofu@pve!provisioner` (`--privsep 1`) |
 | **Custom Role** | `TerraformProvisioner` bound on `/` to **both** `-user opentofu@pve` and `-token opentofu@pve!provisioner` |
 | **Code Authority** | `automation/ansible/roles/proxmox_tofu_user/defaults/main.yml` |
-| **Secret Storage** | `ansible/inventory/group_vars/all/generated.sops.yaml` in **Flint Quill** (automation-managed via `community.sops.sops_encrypt`, `no_log: true`) |
+| **Secret Storage** | `ansible/inventory/group_vars/proxmox_hosts/generated.sops.yaml` in **Flint Quill** (automation-managed via `community.sops.sops_encrypt`, `no_log: true`) |
 | **Rotation** | Automated via `ansible-playbook playbooks/bootstrap-proxmox-tofu.yaml -e proxmox_tofu_user_rotate_token=true` |
 
 ### Granted Privileges

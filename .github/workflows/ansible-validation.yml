@@ -32,7 +32,7 @@ jobs:
           pattern='(^|/)((.*[-_])?keys?([0-9]+|[-_.].*)?\.txt(\..+)?|id_homelab.*|id_edge.*'
           pattern+='|id_ed25519.*|id_ecdsa.*|id_rsa.*|\.env(\..*)?|.*\.env|.*\.tfstate\..+'
           pattern+='|.*-key\.json|.*credentials.*\.json|.*\.p12|.*\.pfx|.*\.vault'
-          pattern+='|.*\.pem|.*\.key|.*\.age|crash([-_.].*)?\.log)$'
+          pattern+='|.*\.pem|.*\.key|.*\.age|crash([-_.].*)?\.log|\.sops\.ya?ml|.*\.sops\.ya?ml|.*\.tfstate)$'
           forbidden="$(git -c core.quotepath=false ls-files | LC_ALL=C grep -Ei "${pattern}" | LC_ALL=C grep -Eiv '(^|/)(\.env|.*\.env)\.example$' || true)"
           if [[ -n "${forbidden}" ]]; then
             echo "ERROR: Forbidden protected key, plaintext env, or backup state file(s) tracked in Git:" >&2

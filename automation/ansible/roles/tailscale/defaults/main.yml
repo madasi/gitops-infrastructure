@@ -15,7 +15,8 @@ tailscale_apt_keyring_sha256: ""
 
 # Node authentication & daemon flag convergence
 tailscale_configure_node: true
-# Populated from group_vars/all/secrets.sops.yaml on initial bootstrap.
+# Populated from secrets.sops.yaml in the active inventory's group_vars/
+# (for example, group_vars/homelab/ in Flint Quill, the private environment companion repository).
 # Not required for day-2 convergence on nodes already in BackendState == "Running".
 tailscale_authkey: ""
 # Optional encrypted expiry date (YYYY-MM-DD) stored alongside tailscale_authkey in

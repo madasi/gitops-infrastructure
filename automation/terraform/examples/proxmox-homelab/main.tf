@@ -36,5 +36,13 @@ module "proxmox_node" {
       dns_servers  = ["192.0.2.53", "1.1.1.1"]
       template_key = "debian_13_lxc_template"
     }
+
+    custom_template_dhcp = {
+      vm_id            = 147
+      hostname         = "app-sandbox"
+      description      = "Example DHCP Container Using Pre-existing Template - Managed by OpenTofu"
+      ipv4_address     = "dhcp"
+      template_file_id = "local:vztmpl/example-custom_13.6-1_amd64.tar.zst"
+    }
   }
 }
