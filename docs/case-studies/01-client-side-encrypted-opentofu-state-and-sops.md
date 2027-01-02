@@ -33,18 +33,18 @@ It helps to separate **where state is stored** from **how secrets and state are 
    │       └─ Decrypt: unwraps stored DEK via `age -d -i keys.txt`
    ├──► data.sops_file.generated (reads generated.sops.yaml in memory)
    ▼
-[ Git Repository (Encrypted at Rest) ]
-   ├─ automation/terraform/proxmox/terraform.tfstate  (AES-GCM ciphertext)
-   ├─ .../group_vars/all/secrets.sops.yaml            (human-managed)
-   └─ .../group_vars/all/generated.sops.yaml          (automation-managed)
+[ Flint Quill Private Repo (Encrypted at Rest) ]
+   ├─ terraform/proxmox/terraform.tfstate             (AES-GCM ciphertext)
+   ├─ ansible/inventory/group_vars/*/secrets.sops.yaml (human-managed, group-scoped)
+   └─ ansible/inventory/group_vars/all/generated.sops.yaml (automation-managed)
 ```
 
-OpenTofu wires up native client-side state encryption directly in `automation/terraform/proxmox/providers.tf`:
+Live thin root stacks in **Flint Quill** (a separate private environment companion repository) wire up native client-side state encryption directly in `terraform/proxmox/providers.tf` (while this public repository provides the reusable module and sanitized example):
 
 ```hcl
 encryption {
   key_provider "external" "age" {
-    command = ["python3", "../../../scripts/tofu-age-key-provider.py"]
+    command = ["python3", "../../scripts/tofu-age-key-provider.py"]
   }
 
   method "aes_gcm" "default" {
@@ -68,9 +68,9 @@ Because decryption tries every private key entry present in `keys.txt` (classic 
 
 ## The Two-File SOPS Boundary
 
-For Ansible and OpenTofu credentials, I split encrypted variables into two separate files under `automation/ansible/inventory/group_vars/all/`:
+For Ansible and OpenTofu credentials, I split encrypted variables into two separate ownership classes inside **Flint Quill** (`ansible/inventory/group_vars/`):
 
-- **`secrets.sops.yaml` (human-managed):** Passwords, external API tokens, and static operator secrets edited with `sops`.
+- **`secrets.sops.yaml` (human-managed, group-scoped):** Passwords, external API tokens, and static operator secrets edited with `sops`, split by group (`homelab/`, `dns_servers/`, `edge_hosts/`, `pangolin_clients/`) so edge hosts never inherit LAN credentials.
 - **`generated.sops.yaml` (automation-managed):** Machine-minted credentials (such as the least-privilege `--privsep 1` Proxmox API token minted by Ansible's `proxmox_tofu_user` role and consumed by OpenTofu via `data "sops_file" "generated"`). Humans do not hand-edit this file.
 
 The rationale is simple: I don't want any chance of an automated playbook clobbering the only copy of a secret I entered by hand, and I don't want a typo or bad manual edit on my part breaking automation-managed credentials. In many cases, the encrypted file in Git is the only copy of a secret value (meaning recovery requires digging through Git history or re-minting credentials). Recovery is painful and expensive; separation into two files is easy and cheap.
@@ -97,7 +97,7 @@ The biggest day-to-day fear is a value missing the encryption step and landing i
 - **Live-verified in operation:**
   - Encrypted `terraform.tfstate` is tracked in Git and synced cleanly across workstations with `enforced = true`.
   - After rotating the Proxmox provisioning token to `--privsep 1`, Ansible wrote `generated.sops.yaml` directly in memory, `providers.tf` cut over cleanly to `data.sops_file.generated`, and live `tofu plan` refreshed existing Proxmox state with zero drift (`No changes.`).
-  - Executed a live key rotation from classic X25519 to a post-quantum `age1pq1...` (ML-KEM-768 + X25519 hybrid) keypair across `.sops.yaml`, `secrets.sops.yaml`, `generated.sops.yaml`, and `automation/terraform/proxmox/terraform.tfstate`, confirming isolated decryption with only the new key, rejection of the retired key across all three files, and a clean `tofu plan` (`No changes.`).
+  - Executed a live key rotation from classic X25519 to a post-quantum `age1pq1...` (ML-KEM-768 + X25519 hybrid) keypair across `.sops.yaml`, `secrets.sops.yaml`, `generated.sops.yaml`, and the Proxmox `terraform.tfstate` (now migrated into **Flint Quill**), confirming isolated decryption with only the new key, rejection of the retired key across all three files, and a clean `tofu plan` (`No changes.`).
   - **Live-drill catch:** Running the negative verification check live uncovered that `sops` still silently falls back to `~/.config/sops/age/keys.txt` even when `SOPS_AGE_KEY_FILE` is set, which can mask an incomplete rotation while `keys.txt` holds both keys. Updating the rotation runbook to pass `XDG_CONFIG_HOME=/nonexistent` alongside `SOPS_AGE_KEY_FILE` eliminated that false positive.
   - Branch protection on `main` enforces the `Required CI Checks Passed` merge gate, which requires `check_sops_ciphertext.py`, the key-provider and ciphertext-validator unit/protocol tests, the forbidden-filename denylist, and Gitleaks secret scanning (alongside Ansible/Molecule and OpenTofu validation) before merge.
 - **Remaining operational hygiene:**
@@ -107,12 +107,12 @@ The biggest day-to-day fear is a value missing the encryption step and landing i
 
 This approach is intentionally scoped to a single operator working sequentially. The moment there is any real chance of kicking off OpenTofu runs from more than one machine at a time (whether that means a second operator or me remoting into a second workstation and forgetting to run `git pull` before or `git push` after), Git-tracked state stops being enough and it is time to move to a remote backend with state locking.
 
-*(Separately, as live environment inventory grows, moving environment-specific runtime state into a private companion configuration repository keeps public infrastructure modules cleanly decoupled from live deployment state.)*
+Live environment state, inventory, and SOPS secrets have now been migrated into **Flint Quill** (a separate private environment companion repository) using Pattern A thin OpenTofu root stacks, keeping public infrastructure modules cleanly decoupled from live deployment state.
 
 ## Related Implementation & References
 
 - [ADR 0002: GitOps Secret Management](../adr/0002-gitops-secret-management.md)
 - [Secrets Management Architecture (SOPS + age)](../architecture/secrets-management.md)
-- [OpenTofu Proxmox Provider & Encryption Config](../../automation/terraform/proxmox/providers.tf)
+- [Reusable Proxmox OpenTofu Module](../../automation/terraform/modules/proxmox-homelab/) and [Sanitized Example](../../automation/terraform/examples/proxmox-homelab/)
 - [External `age` Key Provider Script](../../scripts/tofu-age-key-provider.py) and [Unit Tests](../../scripts/tests/test_tofu_age_key_provider.py)
 - [SOPS Ciphertext CI Validator](../../scripts/check_sops_ciphertext.py) and [Unit Tests](../../scripts/tests/test_check_sops_ciphertext.py)

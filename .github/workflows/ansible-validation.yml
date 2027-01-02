@@ -85,11 +85,6 @@ jobs:
       - name: Check formatting
         run: tofu fmt -check -recursive automation/terraform/
 
-      - name: Provide validation-only SSH key fixture
-        run: |
-          mkdir -p "$HOME/.ssh"
-          printf '%s\n' 'validation-only-placeholder' > "$HOME/.ssh/id_homelab.pub"
-
       - name: Initialize and validate all OpenTofu root directories
         shell: bash
         run: |
@@ -187,7 +182,7 @@ jobs:
               fi
               found=$((found + 1))
               echo "Running syntax check on $playbook"
-              ansible-playbook --syntax-check -i automation/ansible/inventory/inventory.ini "$playbook"
+              ansible-playbook --syntax-check -i automation/ansible/inventory/inventory.ini.example "$playbook"
             fi
           done
           if [ "$found" -eq 0 ]; then
@@ -285,7 +280,7 @@ jobs:
         run: python -m pip install -r requirements-ci-yaml.txt
 
       - name: Verify SOPS ciphertext and encrypted OpenTofu state files
-        run: python scripts/check_sops_ciphertext.py
+        run: python scripts/check_sops_ciphertext.py --allow-empty
 
       - name: Install checksum-verified age for key-provider tests
         shell: bash

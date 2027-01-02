@@ -1,6 +1,7 @@
 ---
-# pve-dell01 serves as the primary Tailscale subnet router for the internal LAN.
+# Example per-host override for a primary Tailscale subnet router.
+# Live host_vars files live in the private environment companion repository (Flint Quill).
 # Declaring tailscale_advertise_routes automatically enables IPv4 and IPv6
 # forwarding in /etc/sysctl.d/99-tailscale.conf via the tailscale role.
 tailscale_advertise_routes:
-  - 192.168.1.0/24
+  - 192.0.2.0/24

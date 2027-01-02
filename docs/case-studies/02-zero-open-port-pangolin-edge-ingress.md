@@ -94,7 +94,7 @@ The connector runs inside an unprivileged Debian 13 LXC (`unprivileged = true`, 
 
 - **Non-root, zero capabilities, strict systemd sandbox:** Userspace WireGuard lets `pangolin-site` (`/usr/sbin/nologin`) run with empty `CapabilityBoundingSet` and `AmbientCapabilities`, bounded by `MemoryMax=256M`, `TasksMax=128`, filesystem isolation, and syscall filters (see [pangolin-site.service.j2](../../automation/ansible/roles/pangolin_client/templates/pangolin-site.service.j2), which requires `nesting = true` on Proxmox VE 9).
 - **Secrets off `argv` and read-protected on disk:** The `https://` endpoint, site ID, and site secret render to root-only `/etc/pangolin-site/pangolin-site.env` (`0600`, `no_log: true`) and inject via `EnvironmentFile`, overriding `fosrl/cli`'s `0600` runtime `site.json` on every restart for clean rotation.
-- **Proxmox `/etc/resolv.conf` bring-up catch:** Proxmox initially copied the host's public `/etc/resolv.conf` into the LXC, breaking `*.inside.madasi.com` lookups. Declaring `servers = ["192.168.1.53", "1.1.1.1"]` in [main.tf](../../automation/terraform/proxmox/main.tf) restored internal DNS while keeping `1.1.1.1` second so the outbound tunnel still connects if `dns-primary` is rebooting.
+- **Proxmox `/etc/resolv.conf` bring-up catch:** Proxmox initially copied the host's public `/etc/resolv.conf` into the LXC, breaking `*.inside.madasi.com` lookups. Declaring `servers = ["192.168.1.53", "1.1.1.1"]` in the [proxmox-homelab module](../../automation/terraform/modules/proxmox-homelab/main.tf) restored internal DNS while keeping `1.1.1.1` second so the outbound tunnel still connects if `dns-primary` is rebooting.
 
 ## Threat Model & Guardrails
 

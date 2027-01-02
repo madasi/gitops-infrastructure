@@ -22,8 +22,8 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 
 ## Repository Structure
 
-* `automation/terraform/` - OpenTofu HCL definitions for Proxmox LXC containers, Rocky Linux 10 VMs, and reusable cloud/DNS edge modules (`modules/gcp-edge/`, `examples/gcp-edge/`).
-* `automation/ansible/` - Playbooks, roles, and SOPS-integrated `inventory/group_vars` for host hardening, networking, edge ingress, and cluster bootstrap (see [automation/ansible/README.md](automation/ansible/README.md) for invocation and Molecule testing).
+* `automation/terraform/` - Reusable OpenTofu modules (`modules/proxmox-homelab/`, `modules/gcp-edge/`) and sanitized validation examples (`examples/proxmox-homelab/`, `examples/gcp-edge/`). Live thin root stacks and encrypted `terraform.tfstate` files live in **Flint Quill**, a separate private environment companion repository.
+* `automation/ansible/` - Playbooks, roles, and sanitized `inventory/*.example` schemas for host hardening, networking, edge ingress, and cluster bootstrap (see [automation/ansible/README.md](automation/ansible/README.md) for invocation against a private inventory and Molecule testing).
 * `docs/adr/` - Architecture Decision Records (`0000`-`0014`) documenting architectural choices, trade-offs, and superseding updates.
 * `docs/architecture/` - Hardware inventory, IPAM/network topology, secrets management, privilege traceability matrix, and disaster recovery runbooks.
 * `ROADMAP.md` & `docs/case-studies/` - Strategic infrastructure roadmap ([ROADMAP.md](ROADMAP.md)) and engineering case studies ([01: Encrypted OpenTofu State & SOPS](docs/case-studies/01-client-side-encrypted-opentofu-state-and-sops.md), [02: Zero-Open-Port Pangolin Edge Ingress](docs/case-studies/02-zero-open-port-pangolin-edge-ingress.md)).
@@ -32,7 +32,7 @@ Consumer laptop hardware is repurposed into independent, unclustered Proxmox VE 
 ## Continuous Integration
 
 GitHub Actions validates every pull request and push to `main` using read-only checks (CI never deploys infrastructure or decrypts SOPS secrets):
-* Secret scanning (Gitleaks), forbidden key/backup-state filename denylist, strict SOPS ciphertext and encrypted OpenTofu state verification, and script unit tests
+* Secret scanning (Gitleaks), forbidden key/backup-state filename denylist, fail-closed SOPS ciphertext and encrypted OpenTofu state verification (`--allow-empty`), and script unit tests
 * YAML linting (`yamllint`), Ansible syntax checks, and strict `ansible-lint`
 * OpenTofu formatting (`tofu fmt -check`), validation (`tofu validate`), `tflint`, and `trivy config` security scanning
 
