@@ -8,9 +8,28 @@ edge_host_swap_swapon: true
 edge_host_swap_manage_selinux: true
 edge_host_swap_file: /swapfile
 edge_host_swap_size_mb: 2048
+edge_host_swap_priority: 10
 edge_host_swappiness: 10
+edge_host_page_cluster: 0
 edge_host_sysctl_file: /etc/sysctl.d/99-edge-host.conf
 edge_host_sysctl_apply: true
+
+# Compressed in-RAM zram swap via native zram-generator
+edge_host_zram_enabled: true
+# Disable only in Docker Molecule containers where /dev/zram0 and swapon are unavailable.
+edge_host_zram_activate: true
+edge_host_zram_size_mb: 512
+edge_host_zram_compression_algorithm: zstd
+edge_host_zram_priority: 100
+
+# Idle daemon trimming (stops, disables, and by default masks only units present on the host)
+edge_host_mask_disabled_services: true
+edge_host_disabled_services:
+  - bluetooth.service
+  - fwupd-refresh.timer
+  - fwupd.service
+  - udisks2.service
+  - google-osconfig-agent.service
 
 # Automated security updates (Rocky Linux 10 / DNF 4)
 edge_host_dnf_automatic_enabled: true
