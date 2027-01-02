@@ -71,7 +71,8 @@ The full permission and default inventory lives in the [Access & Privilege Matri
 - **Fail-closed OS and SELinux gate:** `edge_host` aborts below EL 10 or if `selinux.mode` isn't `enforcing`.
 - **`ssh` stays in `firewalld`'s `public` zone:** GCP's VPC firewall restricts `22/tcp` to Google's IAP range (`35.235.240.0/20`). Because IAP break-glass SSH arrives on the primary NIC rather than `tailscale0` (`trusted`), dropping `ssh` from `public` would lock out recovery if Tailscale goes down.
 - **Overriding `google_sudoers`:** The Google guest agent installs `NOPASSWD:ALL` in `/etc/sudoers.d/google_sudoers`. Under `sudoers(5)` last-match-wins rules, `admin_access` writes `/etc/sudoers.d/zz-admin-access-<user>` with explicit `PASSWD: ALL` so passwordless root stays blocked.
-- **`nofail` swap and manual reboots:** The 2 GiB `/swapfile` (`swapfile_t`, `0600`, `vm.swappiness=10`) uses `sw,nofail` because the VM disables serial console, so a bad swap line would hang boot invisibly. `dnf-automatic` applies security patches nightly with `reboot = never` to avoid unattended 3 AM outages.
+- **Two-tier `nofail` swap and manual reboots:** `edge_host` deploys a `512 MiB` `zstd` compressed RAM swap device via `zram-generator` (priority `100`) ahead of the 2 GiB `/swapfile` overflow tier (`swapfile_t`, `0600`, `sw,nofail,pri=10`), paired with `vm.swappiness=10` and `vm.page-cluster=0` (single-page reads, avoiding wasteful readahead against `zram` or `pd-standard`). Live updates skip `swapoff` on already-active swap devices so config changes never trigger an OOM hazard; `nofail` protects boot because the VM disables serial console, and `dnf-automatic` applies security patches nightly with `reboot = never` to avoid unattended 3 AM outages.
+- **Persistent idle unit masking:** To reclaim memory and eliminate unnecessary background I/O on a 1 GiB VM, `edge_host` stops, disables (clearing `.wants/` symlinks first), and masks `bluetooth.service`, `fwupd-refresh.timer`, `fwupd.service`, `udisks2.service`, and `google-osconfig-agent.service` when present on the host (`edge_host_mask_disabled_services: true`), preventing D-Bus, udev, timer, or package-upgrade reactivation. The role supports non-template `.service`, `.timer`, and `.socket` units and fails closed if any protected core unit (`sshd`, `NetworkManager`, `firewalld`, `tailscaled`, `docker`, `containerd`, `chronyd`, `auditd`, `google-guest-agent*`, `dbus*`, `systemd-journald*`, `systemd-udevd*`, `systemd-logind`) is listed.
 - **Zero cloud or DNS tokens on the VM:** `gcp-edge` omits `service_account`, and Traefik uses HTTP-01 rather than DNS-01, keeping GCP and Gandi credentials off the internet-facing host.
 
 ### Container Runtime & Pangolin Stack (`docker_engine` + `pangolin_server`)
@@ -114,9 +115,15 @@ During an Ansible run alongside Traefik traffic, Pangolin 2FA and connector toke
 - A 30 GiB `pd-standard` disk tops out near ~22 read IOPS, stalling page-ins while the Google guest agent exacerbated I/O by respawning plugins.
 - Traefik's initial 5-second healthcheck timeout added process churn and tripped false-unhealthy alerts.
 
-Relaxing Traefik's healthcheck (`30s` interval, `10s` timeout, `3` retries, `15s` start period) stabilized it immediately. The durable fix (in-RAM `zram` swap ahead of `/swapfile` plus trimming idle daemons) is **planned, not built** (`zram.ko` already ships in Rocky Linux 10).
+Relaxing Traefik's healthcheck (`30s` interval, `10s` timeout, `3` retries, `15s` start period) stabilized it immediately. The durable fix is now built and live-verified in `edge_host`: a `512 MiB` `zstd` `zram-generator` tier at priority `100` sits ahead of `/swapfile` at overflow priority `10`, `vm.page-cluster=0` disables swap readahead, and the 5 idle units above are masked persistently.
+
+During live rollout, convergence immediately activated `/dev/zram0` at priority `100` without disturbing the existing disk swapfile, and a planned maintenance reboot (~3.3-3.5 minutes of ICMP gap on the burstable `e2-micro` before `tailscaled` reconnected and delivered buffered pings) drained all previously swapped disk pages and activated `/swapfile` at `pri=10`. Five minutes after reboot, `/dev/zram0` held `271.4 MiB` of swapped data compressed into `60 MiB` (`62.8 MiB` total allocator overhead, ~4.3:1 effective ratio) while `/swapfile` remained completely drained at `0 KiB` used.
 
 Diagnostics run from the private inventory's Ansible directory (using SOPS `become`):
+
+```bash
+ansible edge_hosts -b -m ansible.builtin.command -a "zramctl"
+```
 
 ```bash
 ansible edge_hosts -b -m ansible.builtin.command -a "vmstat 1 5"
@@ -164,8 +171,8 @@ On EL 10, `dockerd` iptables rules require `xt_addrtype` from `kernel-modules-ex
 
 Every role runs a Docker Molecule suite behind the merge-blocking `Required CI Checks Passed` gate.
 
-- **What Molecule proves:** Second-run idempotence (`changed=0`), secret-free `--check --diff` runs, rendered Compose/Traefik validation (pinned digests, caps, PID caps, `:Z`/`:ro,Z` mounts, PQ-preferred TLS 1.3, `systemd-analyze verify`), fail-closed `server.secret` and GeoIP mock-HTTPS guards (corrupt checksums, tar option injection, multi-member archives), and non-root zero-capability `pangolin_client` execution with zero secrets in `/proc/<pid>/cmdline`.
-- **What Molecule can't prove:** Test containers don't enforce SELinux, can't `swapon`, and skip Docker-in-Docker (`pangolin_server_manage_stack: false`). `edge_host` even moves its test swapfile to `/var/tmp/molecule-swapfile` because GitHub runners leak host `/swapfile` into container `/proc/swaps`. Real SELinux labeling, WireGuard, ACME, and 1 GiB memory pressure are verified live only.
+- **What Molecule proves:** Second-run idempotence (`changed=0`), secret-free `--check --diff` runs, `zram-generator.conf` rendering, check-mode drift reporting for unloaded `dev-zram0.swap`, unit masking with `.wants/` symlink removal, negative input guardrails (protected core units, string overrides, unsupported unit suffixes, `@` template units, invalid numeric/algorithm inputs, and swap-tier priority ordering), rendered Compose/Traefik validation (pinned digests, caps, PID caps, `:Z`/`:ro,Z` mounts, PQ-preferred TLS 1.3, `systemd-analyze verify`), fail-closed `server.secret` and GeoIP mock-HTTPS guards (corrupt checksums, tar option injection, multi-member archives), and non-root zero-capability `pangolin_client` execution with zero secrets in `/proc/<pid>/cmdline`.
+- **What Molecule can't prove:** Test containers don't enforce SELinux, can't `swapon`, can't load kernel `zram.ko`, and skip Docker-in-Docker (`pangolin_server_manage_stack: false`). `edge_host` even moves its test swapfile to `/var/tmp/molecule-swapfile` because GitHub runners leak host `/swapfile` into container `/proc/swaps`. Real SELinux labeling, `zram` activation, WireGuard, ACME, and 1 GiB memory pressure are verified live only.
 
 ## Outcome & Verification
 
@@ -173,12 +180,12 @@ Every role runs a Docker Molecule suite behind the merge-blocking `Required CI C
   - Dual-stack GCP `e2-micro` edge VM (Shielded VM, no service account) provisioned via `gcp-edge` and converged via `bootstrap-edge.yaml`, with Tailscale SSH (`tag:edge`) and IAP break-glass SSH both verified.
   - Production Let's Encrypt cert serving `HTTP/2 200` over IPv4 and IPv6 with 1-year HSTS. Live TLS checks confirm ML-KEM hybrid negotiation, classical TLS 1.3 mobile fallback, and SSL alert 70 (`protocol_version`) rejection on TLS 1.2.
   - Steady-state container RSS around `165 MiB` (`pangolin`), `47 MiB` (`traefik`), and `6 MiB` (`gerbil`), with weekly GeoIP active in Pangolin.
+  - Two-tier swap and persistent unit masking live-verified post-reboot under SELinux `Enforcing` (post-convergence `--check --diff` rerun `changed=0`): `/dev/zram0` (`512 MiB` `zstd`, priority `100`) active with `271.4 MiB` compressed into `62.8 MiB` total RAM, `/swapfile` active at overflow priority `10` with `0 KiB` used, `vm.swappiness=10` and `vm.page-cluster=0` persisted, all 5 trimmed units (`bluetooth.service`, `fwupd-refresh.timer`, `fwupd.service`, `udisks2.service`, `google-osconfig-agent.service`) remaining `inactive` and `masked` with zero swap/masking unit failures, and `traefik` (`healthy`), `pangolin` (`healthy`), and `gerbil` (`Up`) recovered cleanly.
   - Unprivileged `pangolin-client` LXC (`192.168.1.46`) converged cleanly (`changed=0`), serving the first household app to mobile clients over Wi-Fi and cellular with Badger auth on the web UI.
 - **Cost & dual-stack egress caveat (Unverified full cycle):**
   - An earlier Always Free `e2-micro` invoice (`SKU C054-7F72-A02E`, External IP Charge on a Standard/non-Spot VM) billed `$0.00`, but this dual-stack VM hasn't closed a full monthly billing cycle yet.
   - In [variables.tf](../../automation/terraform/modules/gcp-edge/variables.tf), external IPv4 uses `STANDARD` Network Service Tier (`200 GiB/month` free regional egress), while external IPv6 uses `PREMIUM` (the GA `google_compute_subnetwork` default), where Always Free covers only **1 GiB/month** of North America egress. Because Gandi publishes `AAAA` records, modern clients prefer IPv6 via Happy Eyeballs and draw against that 1 GiB `PREMIUM` cap rather than the 200 GiB `STANDARD` IPv4 pool.
 - **Planned / not yet built:**
-  - `zram` compressed swap and idle daemon trimming in `edge_host`.
   - Proxmox egress firewall rules restricting `pangolin-client` to approved LAN targets.
   - Non-root UID hardening for `traefik` (`80:8080`/`443:8443` with zero caps) and `pangolin` in `pangolin_server`.
   - Pending-reboot check playbook, migrating `pangolin-client` to `pve-acer` once storage is ready, and routing through Kubernetes ingress ([ADR 0014](../adr/0014-kubernetes-distribution-kubeadm-and-ingress-evaluation.md)).
